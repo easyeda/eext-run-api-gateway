@@ -1,0 +1,53 @@
+name: Build branch
+
+on:
+  push:
+    branches:
+      - 'v2.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build project
+        run: npm run build
+
+      - name: Get version & extension name from extension.json
+        id: meta
+        run: |
+          echo "VERSION=$(jq -r .version extension.json)" >> $GITHUB_ENV
+          echo "EEXTNAME=$(jq -r .name extension.json)" >> $GITHUB_ENV
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EEXTNAME }}-${{ github.ref_name }}
+          path: build/dist/*.eext
+          if-no-files-found: error
+
+      - name: Summary
+        run: |
+          echo "### Branch build" >> $GITHUB_STEP_SUMMARY
+          echo "- Branch: \`${{ github.ref_name }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Version: \`${{ env.VERSION }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Artifact: \`${{ env.EEXTNAME }}-${{ github.ref_name }}\`" >> $GITHUB_STEP_SUMMARY
