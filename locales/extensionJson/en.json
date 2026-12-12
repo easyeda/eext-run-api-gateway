@@ -1,0 +1,6 @@
+{
+	"开启桥接...": "Open Run API Gateway...",
+	"Run API Gateway": "Run API Gateway",
+	"把嘉立创EDA专业版(EasyEDA Pro)通过 MCP 桥接给本机 AI Agent（Codex、Claude Code、Trae、WorkBuddy 等），由 Agent 直接操作当前工程。": "Bridge JLCEDA Pro (EasyEDA Pro) to local AI agents (Codex, Claude Code, Trae, WorkBuddy, ...) over MCP; the agent operates the current project directly.",
+	"设置...": "Settings..."
+}

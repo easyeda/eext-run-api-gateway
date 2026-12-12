@@ -1,0 +1,11 @@
+{
+	"About": "关于",
+	"EasyEDA extension SDK v": "嘉立创EDA 扩展 SDK v${1}",
+	"OpenSettings": "打开设置",
+	"Later": "稍后",
+	"AgentBridgeSettings": "Run API Gateway 设置",
+	"AgentBridgeStatusTitle": "桥接状态",
+	"AgentBridgePermission": "需要开启外部交互权限",
+	"AgentBridgeStopped": "桥接已关闭",
+	"AgentBridgePermissionDetail": "未开启「外部交互」权限。请在 扩展管理 中找到 Run API Gateway，打开「外部交互」开关后重试。"
+}

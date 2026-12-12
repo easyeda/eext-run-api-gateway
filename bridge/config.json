@@ -1,0 +1,9 @@
+{
+	"host": "127.0.0.1",
+	"port": 0,
+	"portRange": [49800, 49809],
+	"portStrict": false,
+	"allowRemote": false,
+	"autoPair": true,
+	"timeouts": { "execMs": 60000, "taskMaxMs": 600000 }
+}

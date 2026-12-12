@@ -1,0 +1,236 @@
+# Run API Gateway
+
+中文描述 | [English Readme](https://github.com/easyeda/eext-run-api-gateway/blob/main/README.en.md)
+
+让嘉立创EDA专业版（EasyEDA Pro）和你自己的 AI 工具连起来。你在 Trae、WorkBuddy、Codex、Claude Code 等
+AI 里说人话，它就能读取和修改当前 EDA 工程。
+
+> 普通用户看前半部分即可；原理、手动配置和开发说明在后半部分。
+
+> **最快路径**：装好扩展 → 导出并解压服务包到任意目录（记住路径）→ 在 **设置... → 接入 Agent**
+> 点「让 Agent 自己安装」，把提示词（服务目录就是解压目录）发给 AI。
+> 后续安装服务、创建技能、启动服务和写 MCP 配置都由 Agent 自动完成。
+
+---
+
+# 一、普通用户：3 步用起来
+
+## 它能做什么
+
+- 在你的 AI 工具里说：“把这两个电阻挪开一点”“检查一下 DRC”“导出 BOM”。
+- AI 通过 Run API Gateway 操作 EDA；你不需要在 EDA 里再开一个聊天框。
+- 插件不保存你的模型账号；AI 的登录由 AI 工具自己管理。
+- 插件这边不弹审批。是否允许写操作，请在你使用的 AI 工具里设置。
+
+## 你需要准备
+
+1. 嘉立创EDA专业版（桌面客户端或浏览器版）。
+2. 本扩展 `run-api-gateway_v<版本>.eext`。
+3. 一个支持 MCP 的 AI 工具，例如 Trae、WorkBuddy、Codex、Claude Code、Cursor、Claude Desktop。
+
+## 第 1 步：安装扩展
+
+1. EDA 顶部菜单 **高级 → 扩展管理 → 导入**，选择 `.eext` 文件。
+2. 找到「Run API Gateway」，打开 **外部交互** 开关。
+3. 顶部菜单会出现 **Run API Gateway → 开启桥接...** 和 **设置...**。
+
+## 第 2 步：导出并解压服务包
+
+这是唯一需要手动做的事：
+
+1. 点顶部菜单 **Run API Gateway → 设置...**（首次使用点「开启桥接...」也会引导到设置）。
+2. 在「连接」里点 **导出服务包**，保存 `easyeda-gateway.zip`。
+3. 把 zip 解压到任意目录，例如 `D:\tools\easyeda-gateway`，并记住路径。
+   下一步把该路径交给 Agent；Agent 会读取目录里的 `AGENT-SETUP.md`，把服务复制到它自己的默认
+   MCP 目录，之后原解压目录可以删除。
+
+> 不需要手动启动服务、不需要手动运行 bat，也不需要手动准备 Node。
+> Agent 会根据这个解压目录自动完成后面的配置。
+
+## 第 3 步：把提示词发给 Agent
+
+解压完成后，复制下面这句话（把路径换成第 2 步的解压目录），发给你的 AI 即可：
+
+```text
+请阅读 "<服务包目录>/AGENT-SETUP.md"，并按里面的步骤把 Run API Gateway 接入你自己。
+```
+
+设置页 **接入 Agent → 让 Agent 自己安装** 会自动生成并填好这段提示词。
+
+Agent 会按 `AGENT-SETUP.md` 完成：复制服务、安装 `easyeda-gateway` 技能、注册 MCP 工具并启动服务。
+最后让它调用 `eda_context` 验证，能返回当前工程就成功了。
+
+如果 AI 不能改自己的配置，它会给你一段配置和步骤，按它说的粘贴即可。
+
+### 只有 Agent 无法自动完成时
+
+再让用户手动介入：
+
+| 情况 | 怎么做 |
+|---|---|
+| 需要 HTTP 接入 | 双击解压目录里的 `start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`），保持窗口打开 |
+| Agent 找不到 Node / 启动失败 | 运行同一个脚本；Windows 会自动下载便携版 Node，macOS / Linux 需先安装 Node.js 20+ |
+| `autoPair: false` | 手动启动服务后，在设置 → 连接里输入窗口显示的配对码 |
+| 想看日志 | 手动运行脚本，窗口里会显示 MCP 地址、令牌和错误信息 |
+
+手动启动后，服务窗口要保持打开；关掉窗口服务就停。
+无论用哪种接入方式，EDA 扩展都要先点菜单打开 Run API Gateway 面板才会连接。
+
+## 从旧版升级（原来用过 easyeda-api 技能）
+
+旧版 Run API Gateway 通过 `easyeda-api` 技能 + WebSocket 桥接（端口 49620–49629）工作；
+本版本改为 MCP（端口 49800–49809），对应技能是 `easyeda-gateway`。两者用途重叠，
+同时启用时 Agent 可能走错通道。升级时：
+
+1. 用新的 `.eext` 覆盖安装扩展。
+2. 让 Agent 安装 `easyeda-gateway`。它会检查旧技能，并询问是否移除或禁用 `easyeda-api`；
+   确认后再操作，不要直接删。
+3. 如果还要用 `easyeda-api` 查 API 文档或做扩展开发，可以保留，但不要再用它的 WebSocket
+   桥接和 `/execute`；EDA 操作统一走 `eda_*` 工具。
+4. 旧端口 49620–49629 不再使用；服务标识和配置目录也改为 `easyeda-gateway`
+   （Windows `%LOCALAPPDATA%\easyeda-gateway`，macOS / Linux `~/.config/easyeda-gateway`），
+   首次启动会重新生成令牌，旧目录不会自动迁移。
+5. `easyeda-api` 后续更新会移除旧版 Run API Gateway 的描述和脚本，并引导用户使用本版本。
+
+## 常见问题
+
+| 现象 | 怎么办 |
+|---|---|
+| 设置页说「未检测到本地服务」 | 服务窗口没开；扩展没开「外部交互」；或端口不在 49800–49809 |
+| 之前装过 easyeda-api / 旧版扩展 | 移除或禁用旧版 `easyeda-api` 技能，避免它继续走 49620–49629 的 WebSocket 桥接 |
+| 配对码总是错 | 只有 `autoPair: false` 时才需要配对码；配对码 10 分钟换一次，用窗口里最新显示的 |
+| AI 说 `EDA_OFFLINE` | 本地服务没运行、EDA 未连接，或状态面板被关闭；点菜单重新打开桥接 |
+| AI 说接口不存在 | 先让 AI 调 `eda_context`；浏览器版没有系统接口 |
+| 移动 Agent 安装服务的目录后 AI 连不上 | 停止并重新启动服务，把 Agent 的 MCP 配置里的 `bridge.mjs` 路径改成新位置 |
+| WorkBuddy 用 stdio 还要先开 bat 吗 | 不需要；`--mcp-stdio` 会自动拉起后台服务（`autoPair: true`）。HTTP 接入仍需要服务先运行 |
+| 保存文件失败 | 浏览器版没有 `sys_FileSystem`，让 AI 改用 `eda_export_file` |
+| 不知道 AI 支不支持 MCP | 在 AI 的设置里找「MCP / MCP Servers / 连接器」 |
+
+---
+
+# 二、专业用户：原理、手动配置与开发
+
+## 它是怎么工作的
+
+```
+GUI Agent（Trae / WorkBuddy / Codex GUI …）      CLI Agent（Codex CLI / Claude Code …）
+                    │                                      │
+                    │        MCP Streamable HTTP            │  HTTP 或 stdio 转发
+                    └──────────────┬───────────────────────┘
+                                   ▼
+                         bridge.mjs（本机后台服务）
+                    配对 / 任务队列 / MCP / 导出 / 日志
+                                   │ 长轮询取任务、回传结果
+                                   ▼
+                    EDA 扩展入口（点菜单后运行，执行 eda_* 调用）
+                                   ▲
+                                   │ 只读状态
+                    EDA 小面板（连接状态 + 信息 + 设置）
+```
+
+- 桥接不做审批、不做权限模式；拿到 MCP 令牌的 Agent 可以调用全部 EDA 接口。
+- 只有点菜单打开状态面板或设置页后才开始连接；关闭状态面板会断开连接，关闭设置页不影响，最小化也不会断开。
+- 插件不保存模型密钥。
+
+## 手动接入方式
+
+**HTTP MCP**（Trae、Codex、Cursor、VS Code 等）：
+
+```text
+URL:    http://127.0.0.1:<port>/mcp
+Header: Authorization: Bearer <token>
+```
+
+**stdio 转发**（Claude Desktop、只支持 stdio 的客户端）：
+
+```text
+command: node
+args:    ["<服务包目录>/bridge.mjs", "--mcp-stdio"]
+cwd:     <服务包目录>
+```
+
+stdio 会先找正在运行的本地服务；找不到时自动在后台拉起一个，不会重复启动已有服务。
+如果客户端找不到 `node`，把 `command` 改成便携版的绝对路径：
+`%LOCALAPPDATA%\easyeda-gateway\node\v26.14.0\node.exe`（先运行过一次 bat 才会存在）。
+设置页「接入 Agent」会生成可直接复制的 JSON。
+
+## 客户端判断
+
+| 客户端支持 | 用哪种 |
+|---|---|
+| `command` / `args`（stdio） | stdio，兼容性最好 |
+| `url` / `headers`（HTTP） | HTTP |
+| 两者都支持 | 优先 HTTP，失败再换 stdio |
+| 都没有 | 不是 MCP 客户端，接不了 |
+
+## MCP 工具
+
+| 工具 | 说明 |
+|---|---|
+| `eda_context` | 工程、文档、图页、选中对象、EDA 版本、客户端/浏览器模式、系统接口能力 |
+| `eda_api_overview` / `eda_api_search` / `eda_api_class` / `eda_api_method` | 查询 EDA API 文档与索引 |
+| `eda_call` | 调用 `eda.<class>.<method>(...args)` |
+| `eda_batch` | 一次执行多次调用 |
+| `eda_script` | 在 EDA 运行时执行异步函数体（注入 `eda`） |
+| `eda_save_file` | 调用返回文件的接口；传 `path` 直接写工作区，不传弹保存对话框 |
+| `eda_export_file` | 写 Agent 生成的内容；传 `path` 直接写工作区，不传写导出目录 |
+| `eda_task_status` | 查询任务状态 |
+| `eda_blob_get` | 分页读取大结果 |
+
+API 索引通常不需要手动维护：运行时启动后会比较当前 EDA 版本与已有索引，版本不一致（包括 EDA 降级）
+就在后台自动重建并上传，不使用比当前 EDA 更新的索引；设置页的「更新 API 索引」只用于强制刷新。
+
+## 文件保存
+
+是否需要写文件、写到哪个目录，由 Agent 根据用户设置的工作区决定；优先写用户工作区。
+
+- 编辑器接口能直接产出的文件（Gerber、BOM、坐标、STEP、PDF）：用 `eda_save_file`。
+  传 `path`（包含文件名的绝对路径）直接写入工作区；不传时弹系统保存对话框。
+- Agent 自己拼出来的内容：用 `eda_export_file`。
+  传 `path` 直接写入工作区；不传时写到
+  `%LOCALAPPDATA%\easyeda-gateway\exports\<客户端>`（macOS / Linux：`~/.config/easyeda-gateway/exports/<客户端>`）。
+
+## 在线浏览器版
+
+浏览器版没有桌面客户端的系统级接口：
+
+- `eda_context.eda.capabilities.systemApi` 为 `false`；
+- 不可用接口返回 `API_UNAVAILABLE_IN_BROWSER`；
+- `eda_save_file` 返回 `UNSUPPORTED_IN_BROWSER`，改用 `eda_export_file`。
+
+## 安全边界
+
+- 服务只监听 `127.0.0.1`；除健康检查和配对外都需要 Bearer 令牌。
+- 桥接不做审批，拿到令牌的 Agent 可以执行全部 EDA 接口，包括 `sys_*`。
+- 请在 Agent 客户端里开启写操作确认，并在重要工程上先备份。
+- `eda_save_file` / `eda_export_file` 可以按 Agent 指定的绝对路径写入本机文件；请确认工作区路径。
+- 浏览器版只接受嘉立创EDA / EasyEDA 官方域名及其 https 子域。
+
+## 开发与目录
+
+```shell
+npm install
+npm run build     # 版本 patch +1，产物 build/dist/run-api-gateway_v<版本>.eext
+npm run debug     # 联调，不递增版本
+npm run lint
+npm run index:generate   # 重新生成内置 API 索引（运行时索引会按 EDA 版本自动更新）
+```
+
+| 路径 | 内容 |
+|---|---|
+| `src/index.ts` | 扩展入口：后台运行时、菜单、状态小窗 / 设置页 |
+| `src/core/runtime.ts` | 后台运行时：连接、心跳、任务轮询、执行 |
+| `src/core/control.ts` | 设置页控制：配对、状态、MCP 配置、导出、日志、诊断 |
+| `src/core/executor.ts` | 任务执行与结果规范化 |
+| `iframe/src/` | 设置面板源码（无框架） |
+| `bridge/bridge.mjs` | 本地桥接服务（单文件、零依赖） |
+| `bridge/AGENT-SETUP.md` | 给 Agent 看的自助接入指引 |
+| `build/` | 版本、资源、打包 |
+
+## 卸载
+
+1. EDA **高级 → 扩展管理**，卸载 Run API Gateway。
+2. 删除解压出来的服务文件夹。
+3. 如需清理令牌、日志和导出文件，删除 `%LOCALAPPDATA%\easyeda-gateway`
+   （macOS / Linux：`~/.config/easyeda-gateway`）。
+4. 不需要便携 Node.js 时，删除 `%LOCALAPPDATA%\easyeda-gateway\node`。

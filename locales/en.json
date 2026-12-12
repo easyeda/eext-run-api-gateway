@@ -1,0 +1,11 @@
+{
+	"About": "About",
+	"EasyEDA extension SDK v": "EasyEDA extension SDK v${1}",
+	"OpenSettings": "Open Settings",
+	"Later": "Later",
+	"AgentBridgeSettings": "Run API Gateway Settings",
+	"AgentBridgeStatusTitle": "Bridge status",
+	"AgentBridgePermission": "External Interaction required",
+	"AgentBridgeStopped": "Bridge connection closed",
+	"AgentBridgePermissionDetail": "External Interaction is not enabled. Open Extension Manager, enable it for Run API Gateway, and try again."
+}

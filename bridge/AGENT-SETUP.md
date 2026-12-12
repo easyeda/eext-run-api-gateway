@@ -1,0 +1,105 @@
+# Run API Gateway 接入指令（给 Agent）
+
+你的任务：把 Run API Gateway 接入当前客户端，让 `eda_*` 成为可以直接调用的原生工具。
+
+## 执行步骤
+
+1. **确定服务目录**：本文件所在目录就是服务目录（下文记为 `<服务目录>`）。
+   - 将 `bridge.mjs`、`config.json`、`AGENT-SKILL.md`、`start-gateway.bat`、`start-gateway.sh`
+     复制到**你自己的默认 MCP / 服务目录**（长期保留）；没有默认目录时，再用
+     Windows `%USERPROFILE%\.easyeda-gateway`、macOS / Linux `~/.easyeda-gateway`；
+   - 不要使用下载目录或临时目录；安装后不要移动或删除。
+2. **安装技能**：把 `AGENT-SKILL.md` 安装为你的技能 `easyeda-gateway`。
+   - Claude Code：复制到 `~/.claude/skills/easyeda-gateway/SKILL.md`；
+   - 其他客户端：放到自己的 skills / commands / prompt 目录；
+   - 安装后把技能里的 `<服务目录>` 改成第 1 步的安装目录。
+3. **处理旧技能**：检查是否存在旧版 `easyeda-api` 技能。
+   - 如果存在，询问用户是否移除或禁用；
+   - 用户确认前不要删除；
+   - 用户还要用它做 API 文档或扩展开发时，可以保留，但不要使用它的 WebSocket 桥接或 `/execute`。
+4. **选择接入方式**：
+   - 客户端支持 `command` / `args` → 用 stdio；
+   - 支持 `url` / `headers` → 用 HTTP；
+   - 两者都支持 → 优先 HTTP；
+   - 两者都不支持 → 告诉用户该客户端不是 MCP 客户端。
+   将选中的配置写入客户端的**持久** `mcpServers`，键名使用 `easyeda-gateway`。
+5. **启动服务**：
+   - stdio：配置 `node "<安装目录>/bridge.mjs" --mcp-stdio`；它会先找现有服务，找不到会自动在后台拉起；
+   - HTTP：后台运行 `node "<安装目录>/bridge.mjs"`，再连接 `http://127.0.0.1:<port>/mcp`；
+   - 找不到 `node`：Windows 检查 `%LOCALAPPDATA%\easyeda-gateway\endpoint.json` 对应的便携版
+     `%LOCALAPPDATA%\easyeda-gateway\node\v26.14.0\node.exe`；macOS / Linux 用 `which node` 检查；
+   - 只有你无法启动时，才让用户运行 `<服务目录>/start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`）。
+6. **重载并验证**：
+   - 重载 / 重启客户端；
+   - 确认工具列表出现 `eda_context`、`eda_api_*`、`eda_call`、`eda_batch`、`eda_script`、
+     `eda_save_file`、`eda_export_file`、`eda_task_status`、`eda_blob_get`；
+   - 调用 `eda_context`：
+     - 返回当前工程 → 接通；
+     - 返回 `EDA_OFFLINE` → 让用户点顶部菜单 **Run API Gateway → 开启桥接...**（或「设置...」），
+       并保持状态面板打开或最小化；关闭状态面板会断开连接；
+     - 连接被拒绝 → 服务未启动或端口不一致。
+   - 如果 `config.json` 里 `autoPair=false`，让用户在 EDA 设置 → 连接里输入配对码。
+7. **不能修改自己的配置时**：不要猜路径。把客户端名称、应使用 stdio 还是 HTTP、完整 JSON、
+   重载 / 重启提示输出给用户，让用户自己粘贴。
+
+## 运行信息
+
+| 信息 | 位置 |
+|---|---|
+| 服务目录 | 本文件所在目录 |
+| 桥接脚本 | `<服务目录>/bridge.mjs` |
+| 端口范围 | 49800–49809 |
+| 实际端口 | `%LOCALAPPDATA%\easyeda-gateway\endpoint.json` 的 `port`（macOS / Linux：`~/.config/easyeda-gateway/endpoint.json`） |
+| MCP 令牌 | 同目录 `tokens.json` 的 `agent` 字段 |
+| HTTP 地址 | `http://127.0.0.1:<port>/mcp` |
+
+如果用户设置了 `EASYEDA_GATEWAY_HOME`，以该目录为准。
+如果 `endpoint.json` 不存在，说明服务未启动：让用户运行 `start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`），并保持窗口打开。
+
+## MCP 配置示例
+
+stdio：
+
+```text
+{
+  "mcpServers": {
+    "easyeda-gateway": {
+      "command": "node",
+      "args": ["<安装目录>/bridge.mjs", "--mcp-stdio"],
+      "cwd": "<安装目录>"
+    }
+  }
+}
+```
+
+HTTP：
+
+```text
+{
+  "mcpServers": {
+    "easyeda-gateway": {
+      "url": "http://127.0.0.1:<port>/mcp",
+      "headers": {
+        "Authorization": "Bearer <tokens.json 里的 agent 令牌>"
+      }
+    }
+  }
+}
+```
+
+Windows 路径写成 `C:\\path\\to\\bridge.mjs` 或 `C:/path/to/bridge.mjs`；路径有空格也可以。
+
+## 客户端入口
+
+- **Trae**：设置 → MCP（或 MCP Servers）→ 添加 / 手动配置。
+- **WorkBuddy**：MCP / 连接器 / 插件设置 → 添加本地命令或远程 MCP。
+- **Cursor**：设置 → MCP → Add new global MCP server。
+- **Claude Desktop**：编辑 `claude_desktop_config.json`（Windows `%APPDATA%\Claude\`；macOS
+  `~/Library/Application Support/Claude/`），加入 stdio 配置后完全退出并重启。
+- **Codex CLI**：在 `~/.codex/config.toml` 添加，或运行
+  `codex mcp add easyeda-gateway --url http://127.0.0.1:<port>/mcp`。
+- **VS Code / 其他**：在 MCP 设置里添加 `mcpServers.easyeda-gateway`。
+
+## 合并规则
+
+如果客户端已有 `mcpServers`，只新增 `easyeda-gateway`，不要删除其他服务；保持 JSON 合法。
