@@ -2,7 +2,7 @@
 	"name": "run-api-gateway",
 	"uuid": "bded3619ce6a4e60a35c7f4a84739702",
 	"displayName": "Run API Gateway",
-	"description": "把嘉立创EDA专业版(EasyEDA Pro)通过 MCP 桥接给本机 AI Agent（Codex、Claude Code、Trae、WorkBuddy 等），由 Agent 直接操作当前工程。",
+	"description": "Bridge JLCEDA Pro (EasyEDA Pro) to local AI agents (Codex, Claude Code, Trae, WorkBuddy, ...) over MCP; the agent operates the current project directly.",
 	"version": "2.0.0",
 	"publisher": "EasyEDA",
 	"engines": {
@@ -45,12 +45,12 @@
 				"menuItems": [
 					{
 						"id": "agentHubHomeOpen",
-						"title": "开启桥接...",
+						"title": "Open Run API Gateway...",
 						"registerFn": "openPanel"
 					},
 					{
 						"id": "agentHubHomeSettings",
-						"title": "设置...",
+						"title": "Settings...",
 						"registerFn": "openSettings"
 					}
 				]
@@ -63,12 +63,12 @@
 				"menuItems": [
 					{
 						"id": "agentHubBlankOpen",
-						"title": "开启桥接...",
+						"title": "Open Run API Gateway...",
 						"registerFn": "openPanel"
 					},
 					{
 						"id": "agentHubBlankSettings",
-						"title": "设置...",
+						"title": "Settings...",
 						"registerFn": "openSettings"
 					}
 				]
@@ -81,12 +81,12 @@
 				"menuItems": [
 					{
 						"id": "agentHubSchOpen",
-						"title": "开启桥接...",
+						"title": "Open Run API Gateway...",
 						"registerFn": "openPanel"
 					},
 					{
 						"id": "agentHubSchSettings",
-						"title": "设置...",
+						"title": "Settings...",
 						"registerFn": "openSettings"
 					}
 				]
@@ -99,12 +99,12 @@
 				"menuItems": [
 					{
 						"id": "agentHubPcbOpen",
-						"title": "开启桥接...",
+						"title": "Open Run API Gateway...",
 						"registerFn": "openPanel"
 					},
 					{
 						"id": "agentHubPcbSettings",
-						"title": "设置...",
+						"title": "Settings...",
 						"registerFn": "openSettings"
 					}
 				]

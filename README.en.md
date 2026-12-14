@@ -48,13 +48,13 @@ version, so reinstall and reconnect by following the guide below.
 
 1. In EDA open **Advanced -> Extension Manager -> Import** and pick the `.eext` file.
 2. Find "Run API Gateway" and enable **External Interaction**.
-3. The top menu now shows **Run API Gateway -> 开启桥接...** and **设置...**.
+3. The top menu now shows **Run API Gateway -> Open Run API Gateway...** and **Settings...**.
 
 ## Step 2 — Export and extract the service package
 
 This is the only manual setup:
 
-1. Click **Run API Gateway -> Settings...** (opening "开启桥接..." the first time also leads here).
+1. Click **Run API Gateway -> Settings...** (opening "Open Run API Gateway..." the first time also leads here).
 2. Under **Connection**, click **Export service package** and save `easyeda-gateway.zip`.
 3. Extract it into any folder, for example `D:\tools\easyeda-gateway`, and remember the path.
    Give that path to the agent next; it reads `AGENT-SETUP.md` there, copies the service into its own

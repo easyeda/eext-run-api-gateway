@@ -53,7 +53,7 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 | [config/](config/) | esbuild 配置（SDK 框架） |
 | [tools/gen-api-index.mjs](tools/gen-api-index.mjs) | 通过编辑器 CLI 调用面板的 `DocService.buildIndex()` 生成 API 索引 |
 | [locales/](locales/) | i18n 文案 |
-| [.github/workflows/release.yml](.github/workflows/release.yml) | 推 main 自动构建；`major.minor` 变化时发 Release |
+| [.github/workflows/build.yml](.github/workflows/build.yml) | 手动触发构建并发布 Release；`build-branch.yml` 只构建分支产物 |
 
 ## 关键机制（改动前先读懂）
 
@@ -137,7 +137,8 @@ macOS/Linux `~/.config/easyeda-gateway`（可用 `EASYEDA_GATEWAY_HOME` 覆盖�
 
 ```shell
 npm install
-npm run build           # 版本号 patch +1 → 生成资源 → esbuild → 打包 build/dist/run-api-gateway_v<版本>.eext
+npm run build           # 使用 extension.json 的正式版本打包，不修改版本文件
+npm run build:dev       # 临时版本 <version>.<MMDDHHmm> → 生成资源 → esbuild → 打包，结束后还原
 npm run debug           # 联调：本地 ws://localhost:59394 推送 eext；不递增版本
 npm run lint            # eslint（antfu 配置）；npm run fix 自动修复
 npm run index:generate  # 重新生成 src/assets/api-index.json（需桌面客户端运行、扩展已装并开启外部交互）
@@ -145,7 +146,8 @@ npm run assets          # 只生成服务包 zip、iframe/index.html
 npm run update:check    # 检查 SDK 框架文件是否有更新
 ```
 
-构建顺序：`version:bump` → `assets` → `compile` → `packaged`。CI 里用 `SKIP_VERSION_BUMP=1` 跳过递增。
+`npm run build`：`assets` → `compile` → `packaged`。
+`npm run build:dev`：`version:bump` → `assets` → `compile` → `packaged` → `version:restore`。
 
 构建脚本用 `ts-node` 启动，但 `.ts` 的 ESM 加载依赖 Node 内置类型剥离；CI 的 Node 版本固定为 **24**。
 Node 20 下 `ts-node ./build/version.ts` 会报 `ERR_UNKNOWN_FILE_EXTENSION`。
@@ -186,10 +188,14 @@ Node 20 下 `ts-node ./build/version.ts` 会报 `ERR_UNKNOWN_FILE_EXTENSION`。
 
 ## 版本号与发布
 
-- `npm run build` 自动把 patch（`x.y.z` 的 `z`）+1，**同步写入 `extension.json`、`package.json`、`package-lock.json` 三处**。
-- minor（`x.y`）由维护者手动修改。`major.minor` 变化后推 `main` → [release.yml](.github/workflows/release.yml)
-  构建并在 `major.minor` 与最新 `v*` tag 不同时创建 Release，tag 为 `v<extension.json 的 version>`；
-  只改 patch 时只打包、不发 Release。
+- EDA 清单不接受 `-HHmmss` 这类预发布后缀，否则导入报「扩展必须拥有 name、version 和 entry
+  字段并符合其约定格式」。
+- `npm run build` 直接使用 `extension.json` 的正式版本打包，不修改任何版本文件。
+- `npm run build:dev` 临时把版本改成 `<extension.json 的 version>.<MMDDHHmm>`，同步写入
+  `extension.json`、`package.json`、`package-lock.json`，构建结束后还原；仓库里的版本保持维护者
+  填写的正式版本，不会被自动修改。
+- 发布工作流使用 `npm run build`，Release tag 为 `v<正式版本>`，与清单一致；分支构建工作流使用
+  `npm run build:dev` 生成带时间后缀的测试包。发布由 GitHub Actions 手动触发。
 - 开发、提交、推送都在 `main` 分支，不建功能分支。
 - 本仓库远程是 GitHub（`git@github.com:easyeda/eext-agent-bridge.git`），提交信息不套用嘉立创 GitLab 的问题 ID 规范。
 

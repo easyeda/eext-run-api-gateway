@@ -18,6 +18,7 @@
 		"lint": "eslint",
 		"fix": "eslint --fix",
 		"build": "ts-node ./build/build.ts",
+		"build:dev": "ts-node ./build/build.ts --dev",
 		"index:generate": "node tools/gen-api-index.mjs",
 		"debug": "npm run assets && ts-node ./build/dev.ts",
 		"update:check": "ts-node ./build/update.ts check",

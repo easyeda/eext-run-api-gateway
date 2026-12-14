@@ -26,12 +26,12 @@ jobs:
       - name: Build project
         run: npm run build
 
-      - name: Get build version & extension name
+      - name: Get version & extension name
         id: meta
         run: |
-          echo "BASE_VERSION=$(jq -r .version extension.json)" >> $GITHUB_ENV
-          echo "VERSION=$(cat tmp/build-version.txt)" >> $GITHUB_ENV
-          echo "BUILD_VERSION=$(cat tmp/build-version.txt)" >> $GITHUB_ENV
+          BASE_VERSION=$(jq -r .version extension.json)
+          echo "BASE_VERSION=$BASE_VERSION" >> $GITHUB_ENV
+          echo "VERSION=$BASE_VERSION" >> $GITHUB_ENV
           echo "EEXTNAME=$(jq -r .name extension.json)" >> $GITHUB_ENV
           echo "SKIP_RELEASE=false" >> $GITHUB_ENV
 

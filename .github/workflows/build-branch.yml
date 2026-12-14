@@ -27,7 +27,7 @@ jobs:
         run: npm run lint
 
       - name: Build project
-        run: npm run build
+        run: npm run build:dev
 
       - name: Get build version & extension name
         id: meta

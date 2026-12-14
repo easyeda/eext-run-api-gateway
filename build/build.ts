@@ -1,13 +1,14 @@
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import process from 'node:process';
+import { buildVersionPath, restoreVersion } from './version-utils.ts';
 
 /**
  * 构建编排：
- *   1. version:bump  临时把版本改成 <base>-<HHmmss>，并记录原始版本
- *   2. assets        生成 iframe / 服务包
- *   3. compile       编译 dist
- *   4. packaged      打包 .eext（使用临时版本）
- *   5. version:restore  无论成功失败都还原 extension.json / package.json / package-lock.json
+ *   npm run build      使用 extension.json 的正式版本打包，不修改版本文件
+ *   npm run build:dev  临时把版本改成 <version>.<MMDDHHmm> 再打包，结束后还原
+ *
+ * 流程：version:bump（仅 dev）→ assets → compile → packaged → version:restore（仅 dev）
  */
 function run(script: string): void {
 	const result = spawnSync('npm', ['run', script], {
@@ -22,12 +23,25 @@ function run(script: string): void {
 	}
 }
 
+const dev = process.argv.includes('--dev');
+
+// 上次 dev 构建异常退出时可能留下临时版本，先还原
+restoreVersion();
+// 正式构建不产生构建版本，清掉上一次 dev 构建留下的记录
+if (!dev) {
+	fs.rmSync(buildVersionPath, { force: true });
+}
+
 try {
-	run('version:bump');
+	if (dev) {
+		run('version:bump');
+	}
 	run('assets');
 	run('compile');
 	run('packaged');
 }
 finally {
-	run('version:restore');
+	if (dev) {
+		run('version:restore');
+	}
 }
