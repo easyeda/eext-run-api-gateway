@@ -103,11 +103,17 @@ async function main() {
 		logLevel: 'warning',
 	});
 	const safeInline = (code: string) => code.replace(/<\/script/gi, '<\\/script');
+	// 面板文案与扩展 i18n 共用 locales 下的 JSON；构建时注入，避免 iframe 运行时依赖 sys_I18n 初始化顺序。
+	const localeTables = {
+		zh: fs.readJsonSync(path.join(rootDir, 'locales/zh-Hans.json')),
+		en: fs.readJsonSync(path.join(rootDir, 'locales/en.json')),
+	};
 	const template = fs.readFileSync(path.join(rootDir, 'iframe/src/index.html'), 'utf8');
 	const html = template
 		.replace('/*__STYLE__*/', () => fs.readFileSync(path.join(rootDir, 'iframe/src/style.css'), 'utf8'))
 		.replace('/*__ICONS__*/', () => safeInline(fs.readFileSync(path.join(rootDir, 'iframe/src/icons.js'), 'utf8')))
 		.replace('/*__CORE__*/', () => safeInline(coreBundle.outputFiles[0].text))
+		.replace('/*__LOCALES__*/', () => safeInline(JSON.stringify(localeTables)))
 		.replace('/*__APP__*/', () => safeInline(fs.readFileSync(path.join(rootDir, 'iframe/src/app.js'), 'utf8')));
 	fs.writeFileSync(path.join(rootDir, 'iframe/index.html'), html);
 	const settingsHtml = html.replace('window.__BRIDGE_VIEW__ = "main";', 'window.__BRIDGE_VIEW__ = "settings";');

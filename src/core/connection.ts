@@ -5,6 +5,7 @@
 import type { BridgeClient } from './bridge-client';
 import type { Host } from './host';
 import type { ConnectionConfig, Health } from './protocol';
+import { i18nText } from './i18n';
 
 export function randomId(prefix: string): string {
 	return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -107,6 +108,6 @@ export async function browserHint(client: BridgeClient, host: Host): Promise<str
 	}
 	const state = await localNetworkState();
 	return state === 'denied'
-		? '浏览器已禁止本站访问本地网络：请点击地址栏左侧的图标 → 权限 → 本地网络访问 → 允许，然后重试。'
-		: '浏览器版：如果浏览器询问是否允许访问本地网络，请点「允许」。';
+		? i18nText(host, 'BrowserLocalNetworkBlocked', 'This site is blocked from accessing the local network. Click the icon on the left of the address bar, open Permissions → Local network access, choose Allow, then retry.')
+		: i18nText(host, 'BrowserLocalNetworkPrompt', 'Browser version: if the browser asks whether to allow local network access, click "Allow".');
 }

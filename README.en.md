@@ -5,13 +5,27 @@ English | [中文描述](https://github.com/easyeda/eext-run-api-gateway/blob/ma
 Connect JLCEDA Pro (EasyEDA Pro) to your own AI tool. Chat in Trae, WorkBuddy, Codex, Claude Code,
 Cursor, or Claude Desktop, and let the AI read and edit the current EDA project.
 
+This V2 release is a major change from V1. Its scripts and skill are not compatible with the old
+version, so reinstall and reconnect by following the guide below.
+
+**Differences between V2.x and V1.x**:
+
+1. V2 is a rewrite that bridges over MCP/HTTP; V1 used WebSocket.
+2. V2 fixes the connection reliability issues in V1.
+3. V2 bundles the skill, so you no longer need to install the "easyeda-api" skill separately.
+4. In V2 the bridge must be started and stopped manually.
+
 > Ordinary users only need the first half. Architecture, manual configuration, and development
 > notes are in the second half.
 
 > **Fastest path**: install the extension -> export and extract the service package into any folder
-> (remember the path) -> open **Settings... -> Connect an agent**, click "Let the agent install
+> (remember the path) -> open **Settings... -> Agent**, click "Let the agent install
 > itself", and send the prompt (with that extracted folder as the service folder) to your AI. The
 > agent installs the service, creates the skill, starts it, and writes the MCP config.
+
+|Connect|Agent|
+|---|---|
+|![Connection](images/settings-connection-en.jpg)|![Agent](images/settings-agent-en.jpg)|
 
 ---
 
@@ -57,7 +71,7 @@ After extracting, copy the line below (replace the path with the folder from Ste
 Read "<service folder>/AGENT-SETUP.md" and follow its steps to connect Run API Gateway to yourself.
 ```
 
-**Settings -> Connect an agent -> Let the agent install itself** fills in this prompt automatically.
+**Settings -> Agent -> Let the agent install itself** fills in this prompt automatically.
 
 The agent follows `AGENT-SETUP.md`: copies the service, installs the `easyeda-gateway` skill,
 registers the MCP tools, and starts the service. Ask it to call `eda_context`; if it returns the

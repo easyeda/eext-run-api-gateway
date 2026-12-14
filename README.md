@@ -2,14 +2,26 @@
 
 中文描述 | [English Readme](https://github.com/easyeda/eext-run-api-gateway/blob/main/README.en.md)
 
-让嘉立创EDA专业版（EasyEDA Pro）和你自己的 AI 工具连起来。你在 Trae、WorkBuddy、Codex、Claude Code 等
-AI 里说人话，它就能读取和修改当前 EDA 工程。
+让嘉立创EDA专业版（EasyEDA Pro）和你自己的 AI 工具连起来。你在 Trae、WorkBuddy、Codex、Claude Code 等 AI 里说人话，它就能读取和修改当前 EDA 工程。
+
+此版本 V2 是 V1 的重大变更，运行的脚本和 SKILL 不兼容旧版，请重新按下面的教程安装和桥接。
+
+**V2.x 和 V1.x 版本的区别**：
+
+1. V2 是重写的版本，使用 mcp/http 进行桥接，V1 使用 websocket。
+2. V2 解决了 V1 容易连接不上的问题。
+3. V2 自带 SKILL，无需单独安装 “easyeda-api” SKILL
+4. V2 需要手动启动和手动关闭。
 
 > 普通用户看前半部分即可；原理、手动配置和开发说明在后半部分。
 
 > **最快路径**：装好扩展 → 导出并解压服务包到任意目录（记住路径）→ 在 **设置... → 接入 Agent**
 > 点「让 Agent 自己安装」，把提示词（服务目录就是解压目录）发给 AI。
 > 后续安装服务、创建技能、启动服务和写 MCP 配置都由 Agent 自动完成。
+
+|连接|Agent|
+|---|---|
+|![连接](images/settings-connection-zh.jpg)|![接入 Agent](images/settings-agent-zh.jpg)|
 
 ---
 

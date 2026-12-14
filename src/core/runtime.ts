@@ -12,6 +12,7 @@ import { collectContext } from './context';
 import { DocService } from './doc-service';
 import { compareEdaVersions, KEY_DOCS_INDEX, parseStoredIndex, storedDocsInfo } from './docs-index';
 import { EdaExecutor } from './executor';
+import { i18nText } from './i18n';
 import { DEFAULT_CONNECTION, HEARTBEAT_MS, LONG_POLL_TIMEOUT_MS, PROTOCOL, TASK_POLL_WAIT_MS } from './protocol';
 
 const KEY = {
@@ -111,13 +112,13 @@ export class BridgeRuntime {
 		this.config = { ...DEFAULT_CONNECTION, ...sanitizeConnection(this.host.storageGet(KEY.connection)) };
 		const found = await discover(this.client, this.config);
 		if (!found) {
-			this.setState('disconnected', '未检测到本地服务');
+			this.setState('disconnected', i18nText(this.host, 'NoLocalService', 'Local service not found'));
 			return false;
 		}
 		this.client.base = found.base;
 		this.health = found.health;
 		if (!found.health.autoPair) {
-			this.setState('pairing', '请在设置里输入配对码');
+			this.setState('pairing', i18nText(this.host, 'EnterPairingCodeInSettings', 'Enter the pairing code in Settings'));
 			return false;
 		}
 		try {
@@ -130,18 +131,20 @@ export class BridgeRuntime {
 			return true;
 		}
 		catch {
-			this.setState('pairing', '请在设置里输入配对码');
+			this.setState('pairing', i18nText(this.host, 'EnterPairingCodeInSettings', 'Enter the pairing code in Settings'));
 			return false;
 		}
 	}
 
 	private async runConnection(): Promise<void> {
 		this.config = { ...DEFAULT_CONNECTION, ...sanitizeConnection(this.host.storageGet(KEY.connection)) };
-		this.setState('detecting', '正在扫描本地服务…');
+		this.setState('detecting', i18nText(this.host, 'ScanningLocalService', 'Scanning for the local service…'));
 		const found = await discover(this.client, this.config);
 		if (!found) {
 			const hint = await browserHint(this.client, this.host);
-			const detail = this.client.needsPermission ? '扩展未开启「外部交互」权限' : hint || '未检测到本地服务';
+			const detail = this.client.needsPermission
+				? i18nText(this.host, 'ExternalInteractionDisabled', 'External Interaction is not enabled for this extension')
+				: hint || i18nText(this.host, 'NoLocalService', 'Local service not found');
 			this.setState('failed', detail);
 			return;
 		}
@@ -154,7 +157,7 @@ export class BridgeRuntime {
 		try {
 			const info = await this.client.request('/v1/bridge/info');
 			if (info.protocol !== PROTOCOL) {
-				throw new BridgeError('VERSION_MISMATCH', `协议不兼容（服务 ${info.protocol}，扩展 ${PROTOCOL}），请重新导出并启动服务包`);
+				throw new BridgeError('VERSION_MISMATCH', i18nText(this.host, 'ProtocolIncompatibleRuntime', `Incompatible protocol (service \${1}, extension \${2}). Export and start the service package again.`, info.protocol, PROTOCOL));
 			}
 			this.info = info;
 			await this.heartbeat();
@@ -164,7 +167,7 @@ export class BridgeRuntime {
 			if (code === 'UNAUTHORIZED') {
 				this.client.token = '';
 				await this.host.storageSet(KEY.token, '');
-				this.setState('pairing', '令牌失效，请重新配对');
+				this.setState('pairing', i18nText(this.host, 'TokenInvalidPairAgain', 'Token expired. Please pair again.'));
 				return;
 			}
 			this.setState('failed', String((error as any)?.message || error));
@@ -235,15 +238,17 @@ export class BridgeRuntime {
 		if (code === 'UNAUTHORIZED') {
 			this.client.token = '';
 			await this.host.storageSet(KEY.token, '');
-			this.setState('pairing', '令牌失效，请重新配对');
+			this.setState('pairing', i18nText(this.host, 'TokenInvalidPairAgain', 'Token expired. Please pair again.'));
 			return;
 		}
 		if (code === 'CLIENT_BUSY' || code === 'PERMISSION_DENIED') {
-			this.setState('failed', code === 'CLIENT_BUSY' ? '另一宿主正在消费任务' : '扩展未开启「外部交互」权限');
+			this.setState('failed', code === 'CLIENT_BUSY'
+				? i18nText(this.host, 'ClientBusy', 'Another host is consuming tasks')
+				: i18nText(this.host, 'ExternalInteractionDisabled', 'External Interaction is not enabled for this extension'));
 			return;
 		}
 		this.failures++;
-		this.setState('reconnecting', `连接中断，正在重连（第 ${this.failures} 次）`);
+		this.setState('reconnecting', i18nText(this.host, 'ReconnectAttempt', `Connection lost. Reconnecting (attempt \${1})`, this.failures));
 		await this.sleep(Math.min(30000, 1000 * 2 ** Math.min(this.failures, 5)) + Math.random() * 500);
 	}
 

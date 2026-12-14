@@ -9,7 +9,22 @@
 5. 自带SKILL，agent安装时自动安装，无需旧版大量skill文档，agent按需查询api
 6. 增加弹窗界面和设置
 
+## English
 
-# 1.0.X 旧版本更新记录
+This is a major release of Run API Gateway. After installing it, reinstall and reconnect the
+agent by following the guide.
+
+1. Removed the WebSocket transport and switched to MCP/HTTP for more reliable connections.
+2. The agent can install the MCP service from a prompt.
+3. The bridge is started and stopped manually.
+4. Full feature coverage of the previous version.
+5. Bundled skill; the agent installs it automatically and queries the API on demand, so the large
+   legacy skill docs are no longer needed.
+6. Added the settings window and UI.
+
+
+# 1.0.X 旧版本更新记录 / Legacy releases
 
 https://github.com/easyeda/eext-run-api-gateway/blob/v1.0.9-ws-latest/CHANGELOG.md
+
+V1.x 版代码分支 / V1.x code branch: https://github.com/easyeda/eext-run-api-gateway/tree/v1.0.9-ws-latest

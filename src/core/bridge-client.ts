@@ -6,6 +6,7 @@
  */
 import type { Host } from './host';
 import type { ApiError, Health } from './protocol';
+import { i18nText } from './i18n';
 import { REQUEST_TIMEOUT_MS, SERVICE } from './protocol';
 
 export class BridgeError extends Error {
@@ -47,7 +48,7 @@ export class BridgeClient {
 			return await Promise.race([
 				promise,
 				new Promise<never>((_, reject) => {
-					timer = this.host.setTimeout(() => reject(new BridgeError('TIMEOUT', `请求超过 ${timeout}ms 未响应`)), timeout);
+					timer = this.host.setTimeout(() => reject(new BridgeError('TIMEOUT', i18nText(this.host, 'RequestTimeout', `Request timed out after \${1} ms`, timeout))), timeout);
 				}),
 			]);
 		}
@@ -64,7 +65,7 @@ export class BridgeClient {
 		const code = String((error as any)?.code || (error as any)?.name || '');
 		if (PERMISSION_RE.test(`${message} ${code}`)) {
 			this.needsPermission = true;
-			return new BridgeError('PERMISSION_DENIED', '扩展未开启「外部交互」权限，请在 扩展管理 中开启后重试');
+			return new BridgeError('PERMISSION_DENIED', i18nText(this.host, 'ExternalInteractionEnableHint', 'External Interaction is not enabled. Open Extension Manager, enable it for Run API Gateway, and retry.'));
 		}
 		return new BridgeError('NETWORK', message);
 	}
@@ -161,7 +162,7 @@ export class BridgeClient {
 			json = text ? JSON.parse(text) : {};
 		}
 		catch {
-			throw new BridgeError('BAD_RESPONSE', `响应不是 JSON（HTTP ${res.status}，${this.base}${path}）`, res.status);
+			throw new BridgeError('BAD_RESPONSE', i18nText(this.host, 'InvalidResponse', `Response is not JSON (HTTP \${1}, \${2}\${3})`, res.status, this.base, path), res.status);
 		}
 		if (!res.ok || json.ok === false) {
 			const error: ApiError = json.error || { code: `HTTP_${res.status}`, message: `HTTP ${res.status}` };

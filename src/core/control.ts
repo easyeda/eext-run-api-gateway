@@ -13,6 +13,7 @@ import { browserHint, discover, randomId, sanitizeConnection } from './connectio
 import { collectContext } from './context';
 import { DocService } from './doc-service';
 import { KEY_DOCS_INDEX, parseStoredIndex, storedDocsInfo } from './docs-index';
+import { i18nText } from './i18n';
 import { DEFAULT_CONNECTION, PROTOCOL } from './protocol';
 
 const KEY = {
@@ -71,12 +72,14 @@ export class BridgeControl {
 			return this.state === 'connected';
 		}
 		this.state = 'detecting';
-		this.stateDetail = '正在扫描本地服务…';
+		this.stateDetail = i18nText(this.host, 'ScanningLocalService', 'Scanning for the local service…');
 		const found = await discover(this.client, this.config);
 		if (!found) {
 			const hint = await browserHint(this.client, this.host);
 			this.state = 'failed';
-			this.stateDetail = this.client.needsPermission ? '扩展未开启「外部交互」权限' : hint || '未检测到本地 Agent 服务';
+			this.stateDetail = this.client.needsPermission
+				? i18nText(this.host, 'ExternalInteractionDisabled', 'External Interaction is not enabled for this extension')
+				: hint || i18nText(this.host, 'NoLocalAgentService', 'No local agent service found');
 			return false;
 		}
 		this.client.base = found.base;
@@ -125,14 +128,14 @@ export class BridgeControl {
 			catch { /* fall back to code pairing */ }
 		}
 		this.state = 'pairing';
-		this.stateDetail = '请输入服务窗口显示的 6 位配对码';
+		this.stateDetail = i18nText(this.host, 'EnterPairingCode', 'Enter the 6-digit pairing code shown in the service window');
 		return false;
 	}
 
 	private async checkProtocol(): Promise<void> {
 		const info = await this.client.request('/v1/bridge/info');
 		if (info.protocol !== PROTOCOL) {
-			throw new BridgeError('VERSION_MISMATCH', `协议不兼容（服务 ${info.protocol}，设置面板 ${PROTOCOL}），请重新导出并启动服务包`);
+			throw new BridgeError('VERSION_MISMATCH', i18nText(this.host, 'ProtocolIncompatible', `Incompatible protocol (service \${1}, settings \${2}). Export and start the service package again.`, info.protocol, PROTOCOL));
 		}
 		this.info = info;
 	}
@@ -144,9 +147,10 @@ export class BridgeControl {
 		if (!this.client.base || this.state !== 'pairing') {
 			const connected = await this.connect();
 			if (!this.client.base) {
+				const scanned = this.scannedPorts();
 				throw new Error(this.client.needsPermission
-					? '扩展未开启「外部交互」权限，请在 扩展管理 中开启后重试'
-					: `未检测到本地服务（已扫描 ${this.scannedPorts()}），请先启动服务窗口`);
+					? i18nText(this.host, 'ExternalInteractionEnableHint', 'External Interaction is not enabled. Open Extension Manager, enable it for Run API Gateway, and retry.')
+					: i18nText(this.host, 'NoLocalServiceScanned', `Local service not found (scanned \${1}). Start the service window first.`, scanned));
 			}
 			if (connected) {
 				return;
@@ -161,7 +165,7 @@ export class BridgeControl {
 		await this.checkProtocol();
 		const status = await this.refreshStatus();
 		if (!status) {
-			throw new Error(this.stateDetail || '配对后读取服务状态失败');
+			throw new Error(this.stateDetail || i18nText(this.host, 'PairReadStatusFailed', 'Failed to read the service status after pairing'));
 		}
 		this.state = 'connected';
 		this.stateDetail = `${this.health?.version || ''} · ${this.health?.port || ''}`;
@@ -171,7 +175,7 @@ export class BridgeControl {
 		this.client.token = '';
 		await this.host.storageSet(KEY.token, '');
 		this.state = 'disconnected';
-		this.stateDetail = '已解除配对';
+		this.stateDetail = i18nText(this.host, 'Unpaired', 'Unpaired');
 	}
 
 	async refreshStatus(): Promise<RuntimeStatus | null> {
@@ -188,7 +192,7 @@ export class BridgeControl {
 				this.client.token = '';
 				await this.host.storageSet(KEY.token, '');
 				this.state = 'pairing';
-				this.stateDetail = '令牌失效，请重新配对';
+				this.stateDetail = i18nText(this.host, 'TokenInvalidPairAgain', 'Token expired. Please pair again.');
 			}
 			else {
 				this.state = 'disconnected';
@@ -221,7 +225,7 @@ export class BridgeControl {
 		const query = file.client ? `?client=${encodeURIComponent(file.client)}` : '';
 		const res = await this.client.download(`/v1/exports/${encodeURIComponent(file.name)}${query}`);
 		if (!res.ok) {
-			throw new BridgeError('EXPORT_FAILED', `文件不存在或已被清理（HTTP ${res.status}）`, res.status);
+			throw new BridgeError('EXPORT_FAILED', i18nText(this.host, 'ExportFileMissing', `File not found or already cleaned up (HTTP \${1})`, res.status), res.status);
 		}
 		const blob = await res.blob();
 		await this.host.saveFile(new File([blob], file.name), file.name);
@@ -303,7 +307,7 @@ export class BridgeControl {
 	/** 用户点「更新 API 索引」：读取当前编辑器的 sys_Help 生成索引 → 存入扩展数据库 */
 	async updateDocsIndex(): Promise<DocsInfo> {
 		if (!this.docs.available) {
-			throw new Error('当前编辑器版本不支持 sys_Help，无法生成索引');
+			throw new Error(i18nText(this.host, 'IndexUnsupported', 'This editor version does not support sys_Help, so the API index cannot be generated'));
 		}
 		this.docsProgress = { done: 0, total: 0 };
 		try {
@@ -313,7 +317,7 @@ export class BridgeControl {
 			const payload = { edaVersion: index.edaVersion, updatedAt: Date.now(), types: index.types };
 			const saved = await this.host.storageSet(KEY_DOCS_INDEX, JSON.stringify(payload));
 			if (!saved) {
-				throw new Error('写入扩展数据库失败');
+				throw new Error(i18nText(this.host, 'StorageWriteFailed', 'Failed to write to the extension database'));
 			}
 			let uploaded = false;
 			if (this.state === 'connected') {
