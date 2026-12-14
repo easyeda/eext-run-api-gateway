@@ -75,7 +75,7 @@ export class DocService {
 		if (namespace === 'eda') {
 			const overview = await this.overview();
 			const types = (overview.eda || []).map((item: any) => ({ name: item.name, comment: item.comment }));
-			return { namespace, count: types.length, types, note: '用 eda_api_class(className) 查看某个类型的方法列表；eda_api_search(query) 按关键字检索。' };
+			return { namespace, count: types.length, types, note: '用 eda_api({ className }) 查看某个类型的方法列表；eda_api_search(query) 按关键字检索。' };
 		}
 		const data = await this.help(namespace);
 		const types = (data.types || []).map((item: any) => ({ name: item.name, comment: item.comment }));
@@ -102,7 +102,7 @@ export class DocService {
 				this.methodCache.set(key, await this.help(namespace, className, methodName));
 			}
 			catch (error) {
-				return { error: String((error as any)?.message || error), hint: '请先用 eda_api_class 确认类名与方法名。' };
+				return { error: String((error as any)?.message || error), hint: '请先用 eda_api({ className, methodName }) 确认类名与方法名。' };
 			}
 		}
 		return this.methodCache.get(key);

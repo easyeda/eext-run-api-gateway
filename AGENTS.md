@@ -76,7 +76,7 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 
 **任务执行**（[executor.ts](src/core/executor.ts)）：`claim` → 执行 → `toPlain` 规范化
 （处理图元 `getState_*`、Blob、循环引用、200 项/256KB 截断）→ 回传。
-超 256KB 的结果存 blob，Agent 用 `eda_blob_get` 分页读。
+超 256KB 的结果写入 `blobs/` 文件，工具返回绝对路径和 preview，Agent 直接读文件。
 `sys_ClientUrl` 没有 abort，超时只丢弃迟到响应；**已认领的任务服务绝不重投**，未认领的会回队列，
 所以丢响应不丢任务。
 
@@ -92,19 +92,19 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 与 `eda.capabilities.systemApi` / `capabilities.saveFile`（运行时探测）。私有化部署可能是
 专属客户端（`runtime=desktop`，仅在线模式）或浏览器版（`runtime=browser`）。
 执行器在浏览器版调用不可用的 `sys_*` 时返回 `API_UNAVAILABLE_IN_BROWSER`；
-`eda_save_file` 返回 `UNSUPPORTED_IN_BROWSER`，提示改用 `eda_export_file`。
+`eda_save_file` 返回 `UNSUPPORTED_IN_BROWSER`；需要 EDA 产出的文件时，用 `eda_script`
+返回 base64，再由 Agent 自己写盘。
 这不是权限限制，是运行时能力差异。
 
 **MCP 工具**（`bridge.mjs` 的 `MCP_TOOLS`，端点 `POST /mcp`）：
-`eda_context`、`eda_api_overview`、`eda_api_search`、`eda_api_class`、`eda_api_method`、
-`eda_call`、`eda_batch`、`eda_script`、`eda_save_file`、`eda_export_file`、
-`eda_task_status`、`eda_blob_get`。
+`eda_context`、`eda_api`、`eda_api_search`、`eda_call`、`eda_batch`、`eda_script`、
+`eda_save_file`、`eda_task_status`。
 `initialize` 返回 `instructions`，工具定义带 `annotations`（读写提示）。
 
 **Agent 接入**：桥接不启动 Agent。两种方式：
 - HTTP MCP：`http://127.0.0.1:<port>/mcp` + `Authorization: Bearer <agentToken>`；
 - stdio 转发：`node bridge.mjs --mcp-stdio`，读取 `endpoint.json` 的真实端口，把 JSON-RPC 转发给主服务。
-客户端名称取 `X-Bridge-Client` 头（或 User-Agent），只用于日志和导出目录，不参与权限判断。
+客户端名称取 `X-Bridge-Client` 头（或 User-Agent），只用于日志，不参与权限判断。
 `GET /v1/mcp/config` 给设置面板返回 URL / token / stdio 命令。
 
 服务包里附带 `AGENT-SETUP.md` 和 `AGENT-SKILL.md`。
@@ -120,8 +120,8 @@ Agent 再把服务复制到自己的默认 MCP / 服务目录、安装技能、�
 - `eda_save_file`：调用接口 → 返回值是 File / Blob / 字符串 / 字节数组时，传 `path` 用
   `sys_FileSystem.saveFileToFileSystem` 直接写入该绝对路径；不传 `path` 则 `host.saveFile`
   弹系统保存对话框。桌面版可用，浏览器版返回 `UNSUPPORTED_IN_BROWSER`。
-- `eda_export_file`：Agent 自己拼内容；传 `path` 直接写到该绝对路径，不传写到
-  `exports/<client>/`，都返回绝对路径。写不写工作区、写到哪里由 Agent 决定。
+- Agent 自己生成的内容（报告、CSV、脚本）直接用自己的文件系统写，不经过桥接；浏览器版需要
+  EDA 产出的文件时用 `eda_script` 返回 base64。
 
 **API 索引三级来源**：扩展数据库里用户生成的（设置 → 诊断 → 更新 API 索引）
 > 本地服务上版本一致的快照 > 打包内置的 `api-index.json`。
@@ -132,7 +132,7 @@ Agent 再把服务复制到自己的默认 MCP / 服务目录、安装技能、�
 
 **桥接服务配置目录**：Windows `%LOCALAPPDATA%\easyeda-gateway`，
 macOS/Linux `~/.config/easyeda-gateway`（可用 `EASYEDA_GATEWAY_HOME` 覆盖），
-内含 `config.json`、`tokens.json`、`blobs/`、`exports/`、`docs/`、`logs/`、`endpoint.json`。
+内含 `config.json`、`tokens.json`、`blobs/`、`docs/`、`logs/`、`endpoint.json`。
 `bridge.mjs` 里的 `VERSION`（`1.0.0`）与扩展版本号相互独立，只有 `PROTOCOL` 需要两端一致。
 
 ## 常用命令
@@ -140,7 +140,7 @@ macOS/Linux `~/.config/easyeda-gateway`（可用 `EASYEDA_GATEWAY_HOME` 覆盖�
 ```shell
 npm install
 npm run build           # 使用 extension.json 的正式版本打包，不修改版本文件
-npm run build:dev       # 临时版本 <version>.<MMDDHHmm> → 生成资源 → esbuild → 打包，结束后还原
+npm run build:dev       # 临时版本 <version>-<MMDDHHmm> → 生成资源 → esbuild → 打包，结束后还原
 npm run debug           # 联调：本地 ws://localhost:59394 推送 eext；不递增版本
 npm run lint            # eslint（antfu 配置）；npm run fix 自动修复
 npm run index:generate  # 重新生成 src/assets/api-index.json（需桌面客户端运行、扩展已装并开启外部交互）
@@ -190,10 +190,10 @@ Node 20 下 `ts-node ./build/version.ts` 会报 `ERR_UNKNOWN_FILE_EXTENSION`。
 
 ## 版本号与发布
 
-- EDA 清单不接受 `-HHmmss` 这类预发布后缀，否则导入报「扩展必须拥有 name、version 和 entry
-  字段并符合其约定格式」。
+- EDA 清单不支持 4 段版本（如 `2.0.0.12141103`），会报「扩展必须拥有 name、version 和
+  entry 字段并符合其约定格式」；开发构建使用 3 段正式版本加 `-MMDDHHmm` 后缀。
 - `npm run build` 直接使用 `extension.json` 的正式版本打包，不修改任何版本文件。
-- `npm run build:dev` 临时把版本改成 `<extension.json 的 version>.<MMDDHHmm>`，同步写入
+- `npm run build:dev` 临时把版本改成 `<extension.json 的 version>-<MMDDHHmm>`，同步写入
   `extension.json`、`package.json`、`package-lock.json`，构建结束后还原；仓库里的版本保持维护者
   填写的正式版本，不会被自动修改。
 - 发布工作流使用 `npm run build`，Release tag 为 `v<正式版本>`，与清单一致；分支构建工作流使用

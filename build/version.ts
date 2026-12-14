@@ -4,9 +4,8 @@ import { readJson, restoreVersion, saveVersionBackup, writeBuildVersion, writeJs
 /**
  * 构建前准备版本号。
  *
- * 版本格式：`<extension.json 的 version>.<MMDDHHmm>`（北京时间）。
- * EDA 不接受 `-HHmmss` 这类预发布后缀（导入会报「扩展必须拥有 name、version 和 entry
- * 字段并符合其约定格式」），所以用点分数字追加构建时间。
+ * 版本格式：`<extension.json 的 version>-<MMDDHHmm>`（北京时间）。
+ * EDA 不支持 4 段版本（如 2.0.0.12141103），开发构建用 `-` 追加月日时分。
  *
  * 只在这一个构建进程链里临时写入三个版本文件；`build/build.ts` 会在
  * 构建结束后调用 `version:restore` 还原，仓库里的 extension.json 不会被永久修改。
@@ -28,7 +27,7 @@ function timeSuffix(): string {
 }
 
 function buildVersionFor(baseVersion: string): string {
-	return `${baseVersion}.${timeSuffix()}`;
+	return `${baseVersion}-${timeSuffix()}`;
 }
 
 function main(): void {

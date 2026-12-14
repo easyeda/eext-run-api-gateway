@@ -215,9 +215,9 @@ export class EdaExecutor {
 				const plain = toPlain(raw);
 				const json = JSON.stringify(plain);
 				if (json.length > MAX_RESULT_BYTES) {
-					const handle = await this.uploadBlob(json, `${task.name}-result.json`);
+					const blob = await this.uploadBlob(json, `${task.name}-result.json`);
 					const preview = json.slice(0, 8000);
-					await finish('ok', { result: { __blob: handle, bytes: json.length, preview, note: '结果超过 256KB 已存为 blob，用 eda_blob_get(handle, offset, limit) 分页读取' }, truncated: true, blobHandle: handle });
+					await finish('ok', { result: { __largeResult: true, path: blob.path, bytes: blob.bytes, preview, note: '结果超过 256KB，完整 JSON 已写入 path，直接读取该文件。' }, truncated: true, blobPath: blob.path });
 				}
 				else {
 					await finish('ok', { result: plain });
@@ -238,9 +238,8 @@ export class EdaExecutor {
 		}
 	}
 
-	private async uploadBlob(json: string, name: string): Promise<string> {
-		const data = await this.deps.client.request<{ handle: string }>('/v1/blobs', { method: 'POST', body: { name, mime: 'application/json', data: stringToBase64(json) }, timeout: 30000 });
-		return data.handle;
+	private async uploadBlob(json: string, name: string): Promise<{ handle: string; path: string; bytes: number }> {
+		return await this.deps.client.request<{ handle: string; path: string; bytes: number }>('/v1/blobs', { method: 'POST', body: { name, mime: 'application/json', data: stringToBase64(json) }, timeout: 30000 });
 	}
 
 	private async execute(task: Task): Promise<any> {
@@ -249,16 +248,20 @@ export class EdaExecutor {
 			case 'eda_context': {
 				const context = await collectContext(this.eda);
 				if (context.runtime === 'browser') {
-					context.note = 'Browser edition: desktop system APIs (sys_*) are unavailable; use eda_export_file instead of eda_save_file.';
+					context.note = 'Browser edition: desktop system APIs (sys_*) are unavailable; to save an EDA-generated file, use eda_script to return base64 and write it with the agent\'s own filesystem.';
 				}
 				return context;
 			}
-			case 'eda_api_overview':
-				return this.deps.docs.namespaceOverview(args.namespace || 'eda');
-			case 'eda_api_class':
-				return this.deps.docs.classInfo(args.className, args.namespace || 'eda');
-			case 'eda_api_method':
-				return this.deps.docs.methodInfo(args.className, args.methodName, args.namespace || 'eda');
+			case 'eda_api': {
+				const namespace = args.namespace || 'eda';
+				if (!args.className) {
+					return this.deps.docs.namespaceOverview(namespace);
+				}
+				if (!args.methodName) {
+					return this.deps.docs.classInfo(args.className, namespace);
+				}
+				return this.deps.docs.methodInfo(args.className, args.methodName, namespace);
+			}
 			case 'eda_call':
 				return this.call(args.class, args.method, Array.isArray(args.args) ? args.args : []);
 			case 'eda_batch': {
@@ -286,7 +289,7 @@ export class EdaExecutor {
 			}
 			case 'eda_save_file': {
 				if (!this.isClient()) {
-					throw new ToolError('UNSUPPORTED_IN_BROWSER', '在线浏览器版没有桌面文件系统接口；请改用 eda_export_file 把内容写到本地工作区。');
+					throw new ToolError('UNSUPPORTED_IN_BROWSER', '在线浏览器版没有桌面文件系统接口；请用 eda_script 返回 base64，由 Agent 自己写盘。');
 				}
 				const raw = await this.call(args.class, args.method, Array.isArray(args.args) ? args.args : []);
 				const saved = toSaveFile(raw, args.fileName, args.method);
@@ -327,7 +330,7 @@ export class EdaExecutor {
 			if (!this.isClient() && /^sys_/i.test(String(className || ''))) {
 				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `系统接口 ${className}.${method} 仅在桌面客户端可用；当前运行在浏览器版（eda.isClient=false）。`);
 			}
-			throw new ToolError('METHOD_NOT_FOUND', `${property} 上不存在方法 ${method}（可用 eda_api_class 查看方法列表）`);
+			throw new ToolError('METHOD_NOT_FOUND', `${property} 上不存在方法 ${method}（可用 eda_api({ className }) 查看方法列表）`);
 		}
 		// 基本参数校验：以 sys_Help 的必填参数为准（文档不可用时跳过）
 		const typeName = Object.keys(docs.classToProperty).find(key => docs.classToProperty[key] === property) || (/^[A-Z]+_/.test(String(className)) ? String(className) : '');

@@ -92,14 +92,6 @@ export interface ContextSnapshot {
 /** 快捷指令/文档分组（仅用于上下文里的文档分类） */
 export type DocCategory = 'home' | 'schematic' | 'pcb' | 'symbol' | 'footprint' | 'panel' | 'panel_library';
 
-/** Agent 写在本机导出目录里的文件 */
-export interface ExportFile {
-	name: string;
-	bytes: number;
-	updatedAt: number;
-	client?: string;
-}
-
 /** 最近一次工具调用（只用于设置页 / 诊断） */
 export interface ActivityEntry {
 	id: string;
@@ -144,7 +136,6 @@ export interface RuntimeStatus {
 	agents?: Array<{ name: string; lastSeen: number; requests: number }>;
 	clients: Array<{ clientId: string; online: boolean; lastSeen: number; eda: any; project: string | null; page: string | null }>;
 	tasks: { queued: number; dispatched: number; claimed: number; running: number; total: number };
-	exportsDir: string;
 }
 
 export interface DocsInfo {

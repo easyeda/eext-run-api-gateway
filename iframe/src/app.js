@@ -57,8 +57,7 @@
 		PAIR_CODE_REQUIRED: 'pairCodeRequired',
 		RATE_LIMITED: 'rateLimited',
 		UNAUTHORIZED: 'unauthorizedPair',
-		EDA_OFFLINE: 'edaOffline',
-		EXPORT_NOT_FOUND: 'exportNotFound',
+		EDA_NOT_CONNECTED: 'edaNotConnected',
 		CLIENT_BUSY: 'clientBusy',
 	};
 

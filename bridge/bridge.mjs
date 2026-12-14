@@ -52,7 +52,6 @@ const DIRS = {
 	app: APP_DIR,
 	logs: path.join(APP_DIR, 'logs'),
 	blobs: path.join(APP_DIR, 'blobs'),
-	exports: path.join(APP_DIR, 'exports'),
 	docs: path.join(APP_DIR, 'docs'),
 	tmp: path.join(APP_DIR, 'tmp'),
 };
@@ -88,10 +87,8 @@ function atomicWrite(file, content) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 导出文件：Agent 写到本机，返回值带绝对路径                             */
+/* 客户端名称                                                           */
 /* ------------------------------------------------------------------ */
-
-const EXPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 /** 客户端名做目录名：只允许字母数字和 . _ -，避免路径穿越 */
 function safeClientName(name) {
@@ -103,46 +100,6 @@ function safeClientName(name) {
 function displayAgentName(name) {
 	const value = String(name || '').trim().replace(/\p{Cc}/gu, '').slice(0, 64);
 	return value || 'external';
-}
-
-function exportDir(client) {
-	const dir = path.join(DIRS.exports, safeClientName(client));
-	fs.mkdirSync(dir, { recursive: true });
-	return dir;
-}
-
-function exportPath(name, client) {
-	const safe = path.basename(String(name || '')).trim();
-	if (!safe || safe === '.' || safe === '..' || !/^[^\s\\/:*?"<>|]{1,120}$/.test(safe)) {
-		throw new HttpError(400, 'BAD_FILE_NAME', '文件名不合法（不能包含路径和特殊字符）');
-	}
-	return { safe, file: path.join(exportDir(client), safe) };
-}
-
-function listExports(client) {
-	const dir = exportDir(client);
-	return fs.readdirSync(dir)
-		.filter(name => !name.startsWith('.'))
-		.map((name) => {
-			const stat = fs.statSync(path.join(dir, name));
-			return { name, bytes: stat.size, updatedAt: Math.round(stat.mtimeMs), isFile: stat.isFile() };
-		})
-		.filter(item => item.isFile && item.bytes <= EXPORT_MAX_BYTES)
-		.map(({ isFile, ...item }) => ({ ...item, client: safeClientName(client) }))
-		.sort((a, b) => b.updatedAt - a.updatedAt)
-		.slice(0, 100);
-}
-
-/** 不指定客户端时列出所有客户端目录里的导出文件 */
-function listAllExports() {
-	const out = [];
-	for (const entry of fs.readdirSync(DIRS.exports, { withFileTypes: true })) {
-		if (!entry.isDirectory()) {
-			continue;
-		}
-		out.push(...listExports(entry.name));
-	}
-	return out.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 200);
 }
 
 function readJsonFile(file, fallback) {
@@ -606,7 +563,7 @@ function enqueueTask({ name, args, title, idempotencyKey, client }) {
 	}
 	const consumer = pickClient();
 	if (!consumer) {
-		throw new HttpError(503, 'EDA_OFFLINE', '没有在线的 EDA 扩展：请启动本地服务并在扩展里完成配对');
+		throw new HttpError(503, 'EDA_NOT_CONNECTED', 'EDA 扩展未连接到桥接服务：请打开 Run API Gateway 面板并确认已连接');
 	}
 	const timeoutMs = Math.min(TASK_TIMEOUT_MS[name] || config.timeouts.execMs, config.timeouts.taskMaxMs);
 	const task = {
@@ -682,7 +639,7 @@ function sweepTasks() {
 		switch (task.state) {
 			case 'queued':
 				if (!consumers().length) {
-					finishTask(task, 'error', { status: 'error', error: { code: 'EDA_OFFLINE', message: 'EDA 扩展已离线，任务未执行' } });
+					finishTask(task, 'error', { status: 'error', error: { code: 'EDA_NOT_CONNECTED', message: 'EDA 扩展连接已断开，任务未执行' } });
 				}
 				else {
 					pump();
@@ -701,7 +658,7 @@ function sweepTasks() {
 			case 'claimed':
 			case 'running':
 				if (!isOnline(client)) {
-					finishTask(task, 'unknown', { status: 'unknown', error: { code: 'TASK_UNKNOWN', message: 'EDA 扩展失联，操作结果未知；请先读取状态再决定是否重试' } });
+					finishTask(task, 'unknown', { status: 'unknown', error: { code: 'TASK_UNKNOWN', message: 'EDA 扩展连接中断，操作结果未知；请先读取状态再决定是否重试' } });
 				}
 				else if (t > task.expiresAt) {
 					finishTask(task, 'timeout', { status: 'unknown', error: { code: 'TASK_TIMEOUT', message: `执行超过 ${task.timeoutMs}ms 未返回，结果未知；请先读取状态再决定是否重试` } });
@@ -741,23 +698,12 @@ function requireTaskClient(req, task) {
 /* Blob                                                                 */
 /* ------------------------------------------------------------------ */
 
-const blobIndex = new Map();
-
 function storeBlob({ name, mime, data }) {
 	const id = uid('f');
 	const buffer = Buffer.from(data, 'base64');
-	fs.writeFileSync(path.join(DIRS.blobs, id), buffer);
-	blobIndex.set(id, { id, name: name || id, mime: mime || 'application/octet-stream', bytes: buffer.length, createdAt: now() });
-	return blobIndex.get(id);
-}
-
-function readBlob(id) {
-	const meta = blobIndex.get(id);
-	if (!meta) {
-		return null;
-	}
-	const buffer = fs.readFileSync(path.join(DIRS.blobs, id));
-	return { meta, buffer };
+	const file = path.join(DIRS.blobs, id);
+	fs.writeFileSync(file, buffer);
+	return { id, name: name || id, mime: mime || 'application/octet-stream', bytes: buffer.length, path: file, createdAt: now() };
 }
 
 /* ------------------------------------------------------------------ */
@@ -826,39 +772,36 @@ function searchDocs(query, limit = 20) {
 /* MCP 工具                                                             */
 /* ------------------------------------------------------------------ */
 
-const EDA_TOOLS = new Set(['eda_context', 'eda_api_overview', 'eda_api_class', 'eda_api_method', 'eda_call', 'eda_batch', 'eda_script', 'eda_save_file']);
+const EDA_TOOLS = new Set(['eda_context', 'eda_api', 'eda_call', 'eda_batch', 'eda_script', 'eda_save_file']);
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
 const MCP_TOOLS = [
 	{ name: 'eda_context', description: '获取当前 EDA 上下文：runtime（desktop/browser）、工程、文档、图页、选中对象、EDA 版本与系统接口能力。任何操作前先调用。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_api_overview', description: '列出命名空间下的类型总览（名称与说明）；namespace 省略时返回 eda 命名空间。', inputSchema: { type: 'object', properties: { namespace: { type: 'string', enum: ['eda', 'format', 'external'], description: '默认 eda' } }, additionalProperties: false }, annotations: READ_ONLY },
+	{ name: 'eda_api', description: '渐进查询 EDA API：不传 className 返回命名空间类型总览；传 className 返回类方法列表与 callPath；再传 methodName 返回完整签名（参数、返回值、是否异步、示例）。', inputSchema: { type: 'object', properties: { namespace: { type: 'string', enum: ['eda', 'format', 'external'], description: '默认 eda' }, className: { type: 'string' }, methodName: { type: 'string' } }, additionalProperties: false }, annotations: READ_ONLY },
 	{ name: 'eda_api_search', description: '按关键字检索 EDA API 的类型与方法（本地索引，来自当前 EDA 版本的 sys_Help 快照）。', inputSchema: { type: 'object', properties: { query: { type: 'string', description: '关键字，如 网表、netlist、place' }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, required: ['query'], additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_api_class', description: '查询某个类的说明、方法列表与运行时属性名（callPath）。className 必须是类型名（如 LIB_Device），不是 lib_Device。', inputSchema: { type: 'object', properties: { className: { type: 'string' }, namespace: { type: 'string', enum: ['eda', 'format', 'external'] } }, required: ['className'], additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_api_method', description: '查询某个方法的完整签名：入参、返回值、是否异步、示例、可见性（alpha/beta 需谨慎）。', inputSchema: { type: 'object', properties: { className: { type: 'string' }, methodName: { type: 'string' }, namespace: { type: 'string', enum: ['eda', 'format', 'external'] } }, required: ['className', 'methodName'], additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_call', description: '调用 EDA 扩展 API：eda.<class>.<method>(...args)。调用前先用 eda_api_method 确认签名。桥接不做审批，调用会直接执行，请自行确认操作安全。', inputSchema: { type: 'object', properties: { class: { type: 'string', description: '类实例对象名，如 sch_PrimitiveComponent；也接受类型名 SCH_PrimitiveComponent' }, method: { type: 'string', description: '方法名，如 create' }, args: { type: 'array', description: '按位置排列的参数', items: {} }, intent: { type: 'string', description: '一句话说明这次调用的目的（写入日志）' } }, required: ['class', 'method', 'args', 'intent'], additionalProperties: false }, annotations: WRITE },
+	{ name: 'eda_call', description: '调用 EDA 扩展 API：eda.<class>.<method>(...args)。调用前先用 eda_api 确认签名。桥接不做审批，调用会直接执行，请自行确认操作安全。', inputSchema: { type: 'object', properties: { class: { type: 'string', description: '类实例对象名，如 sch_PrimitiveComponent；也接受类型名 SCH_PrimitiveComponent' }, method: { type: 'string', description: '方法名，如 create' }, args: { type: 'array', description: '按位置排列的参数', items: {} }, intent: { type: 'string', description: '一句话说明这次调用的目的（写入日志）' } }, required: ['class', 'method', 'args', 'intent'], additionalProperties: false }, annotations: WRITE },
 	{ name: 'eda_batch', description: '顺序执行多次调用，一次往返；任一步失败即停止（stopOnError 默认 true）。调用会直接执行，桥接不做审批。', inputSchema: { type: 'object', properties: { calls: { type: 'array', items: { type: 'object', properties: { class: { type: 'string' }, method: { type: 'string' }, args: { type: 'array', items: {} } }, required: ['class', 'method', 'args'], additionalProperties: false } }, intent: { type: 'string', description: '一句话说明这批调用的目的' }, stopOnError: { type: 'boolean' } }, required: ['calls', 'intent'], additionalProperties: false }, annotations: WRITE },
 	{ name: 'eda_script', description: '在 EDA 运行时执行一段异步函数体（注入 eda）。调用会直接执行，桥接不做审批；仅在结构化调用无法完成时使用。', inputSchema: { type: 'object', properties: { code: { type: 'string', description: '异步函数体，可使用 eda，return 返回结果' }, intent: { type: 'string' } }, required: ['code', 'intent'], additionalProperties: false }, annotations: WRITE },
-	{ name: 'eda_save_file', description: '调用一个会返回文件的 EDA 接口，并把结果写入本地文件。传 path 时直接写到该绝对路径（适合用户工作区）；不传 path 时弹出系统保存对话框。适合 Gerber、BOM、坐标、STEP、PDF 等能由编辑器直接产出的文件。仅桌面客户端可用；浏览器版请改用 eda_export_file。', inputSchema: { type: 'object', properties: { class: { type: 'string', description: '类实例对象名，如 pcb_ManufactureData' }, method: { type: 'string', description: '方法名，如 getGerberFile' }, args: { type: 'array', description: '按位置排列的参数', items: {} }, fileName: { type: 'string', description: '保存时使用的文件名（含扩展名）；不填则用接口返回文件自己的名字' }, path: { type: 'string', description: '目标绝对路径（包含文件名）；填写后直接写入，不弹保存对话框' }, intent: { type: 'string', description: '一句话说明这次调用的目的（写入日志）' } }, required: ['class', 'method', 'args', 'intent'], additionalProperties: false }, annotations: WRITE },
-	{ name: 'eda_export_file', description: '把 Agent 自己生成的内容（报告、CSV、BOM、脚本等）写到本地。传 path 时写到该绝对路径（适合用户工作区）；不传 path 时写到桥接服务的导出目录。文件内容会经过 MCP 传输。', inputSchema: { type: 'object', properties: { fileName: { type: 'string', description: '文件名（含扩展名），如 bom.csv；不传 path 时必填' }, content: { type: 'string', description: '文件内容' }, encoding: { type: 'string', enum: ['utf8', 'base64'], description: '默认 utf8；二进制文件用 base64' }, path: { type: 'string', description: '目标绝对路径（包含文件名）；填写后直接写入该位置' } }, required: ['content'], additionalProperties: false }, annotations: WRITE },
+	{ name: 'eda_save_file', description: '调用一个会返回文件的 EDA 接口，并把结果写入本地文件。传 path 时直接写到该绝对路径（适合用户工作区）；不传 path 时弹出系统保存对话框。适合 Gerber、BOM、坐标、STEP、PDF 等能由编辑器直接产出的文件。仅桌面客户端可用；浏览器版请用 eda_script 返回 base64，由 Agent 自己写盘。', inputSchema: { type: 'object', properties: { class: { type: 'string', description: '类实例对象名，如 pcb_ManufactureData' }, method: { type: 'string', description: '方法名，如 getGerberFile' }, args: { type: 'array', description: '按位置排列的参数', items: {} }, fileName: { type: 'string', description: '保存时使用的文件名（含扩展名）；不填则用接口返回文件自己的名字' }, path: { type: 'string', description: '目标绝对路径（包含文件名）；填写后直接写入，不弹保存对话框' }, intent: { type: 'string', description: '一句话说明这次调用的目的（写入日志）' } }, required: ['class', 'method', 'args', 'intent'], additionalProperties: false }, annotations: WRITE },
 	{ name: 'eda_task_status', description: '查询某个工具任务的状态（结果未知或超时时使用）。', inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'], additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_blob_get', description: '分页读取大结果（base64 数据块）。', inputSchema: { type: 'object', properties: { handle: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 262144 } }, required: ['handle'], additionalProperties: false }, annotations: READ_ONLY },
 ];
 
 const SERVER_INSTRUCTIONS = `你是通过 MCP 操作嘉立创EDA专业版的 Agent。
 - 任何操作前先调用 eda_context，确认当前工程、文档、图页和 runtime。
-- 先读 eda_context.eda.version，再用 eda_api_search / eda_api_class 确认当前版本有该 API；3.2.x 没有 sch_Source* / waitFor* 等 4.1 API，不要照搬示例，改用画布 API。
-- eda_context.runtime 为 "browser" 表示连接的是在线浏览器版，不是桌面客户端；此时没有 sys_* 等系统级接口，需要保存文件时改用 eda_export_file。
+- 先读 eda_context.eda.version，再用 eda_api_search / eda_api 确认当前版本有该 API；v3.2.x 没有 sch_Source* / waitFor* 等 v4.1 API，不要照搬示例，改用画布 API。
+- 调用任何 eda_call / eda_batch / eda_script 前，必须用 eda_api 确认类、方法签名和枚举；没查不得调用。
+- eda_context.runtime 为 "browser" 表示连接的是在线浏览器版，不是桌面客户端；此时没有 sys_* 等系统级接口，需要 EDA 产出的文件时用 eda_script 返回 base64，由 Agent 自己写盘。
 - eda_context.eda.privateEdition 为 true 表示私有化部署；私有化部署可能是专属客户端（runtime=desktop）或浏览器版（runtime=browser），以 runtime 为准。私有化/内网浏览器版自动允许 origin；公网自定义域名的私有化部署首次需要用户输入服务窗口的配对码。
 - 不要根据 mode 猜测运行环境，以 runtime / eda.isClient 为准（isClient=false 即浏览器版）。
 - 所有 eda_* 调用都会直接执行，EDA 侧没有审批、没有权限模式；请在你自己的客户端里做好写操作确认。
-- 浏览器版 / 私有化部署优先用画布 API；sch_Source* 在部分浏览器版会 TASK_TIMEOUT 并导致 EDA_OFFLINE。
+- 浏览器版 / 私有化部署：Source API 属于 v4.1.83+ 的版本能力，v4.1+ 浏览器同样可用；v3.2.x 客户端和浏览器都没有，部分 v3.2 浏览器调用会 TASK_TIMEOUT 并导致 EDA_NOT_CONNECTED，改用画布 API。
 - 写线后必须用 sch_Netlist.getNetlist 逐引脚核对网络；ok:true 不代表连接正确，不同网络的导线端点重合会串网。
 - openDocument 传图页 UUID，不是文档 UUID；waitForDocumentReady 超时后用 eda_context 确认。
-- 手动 HTTP 调 /mcp 只带 Bearer + 唯一 idempotency key，不要带 X-Client-Id / X-Lease-Id；EDA_OFFLINE 先核对扩展面板状态。
+- 手动 HTTP 调 /mcp 只带 Bearer + 唯一 idempotency key，不要带 X-Client-Id / X-Lease-Id；EDA_NOT_CONNECTED 表示扩展未连到桥接，先核对扩展面板状态。
 - 面板已连接但出现 undefined.forEach 等扩展内部异常时，刷新浏览器页面 / 重开客户端；只有网关进程退出才重启服务。
-- 写文件时优先用用户工作区的绝对路径：eda_save_file / eda_export_file 传 path；用户没指定位置时才用默认导出目录或保存对话框。
+- 写文件时优先用用户工作区的绝对路径：eda_save_file 传 path，不传才弹保存对话框；Agent 自己生成的内容直接用自己的文件系统写，不需要走 MCP。
 - 调用未知结果时先用 eda_task_status 查询，不要直接重试，避免重复操作。`;
 
 async function callTool(name, toolArgs, ctx) {
@@ -877,45 +820,6 @@ async function callTool(name, toolArgs, ctx) {
 			}
 			return { taskId: task.id, state: task.state, result: task.result || null };
 		}
-		case 'eda_export_file': {
-			const requested = String(toolArgs.path || '').trim();
-			let safe;
-			let file;
-			if (requested) {
-				if (!path.isAbsolute(requested)) {
-					throw new HttpError(400, 'BAD_PATH', 'path 必须是绝对路径');
-				}
-				file = path.resolve(requested);
-				safe = path.basename(file);
-				if (!safe) {
-					throw new HttpError(400, 'BAD_PATH', 'path 必须包含文件名');
-				}
-				fs.mkdirSync(path.dirname(file), { recursive: true });
-			}
-			else {
-				if (!toolArgs.fileName) {
-					throw new HttpError(400, 'BAD_FILE_NAME', '未传 path 时必须提供 fileName');
-				}
-				({ safe, file } = exportPath(toolArgs.fileName, ctx.client));
-			}
-			const buffer = toolArgs.encoding === 'base64' ? Buffer.from(String(toolArgs.content || ''), 'base64') : Buffer.from(String(toolArgs.content || ''), 'utf8');
-			if (buffer.length > EXPORT_MAX_BYTES) {
-				throw new HttpError(413, 'TOO_LARGE', '文件超过 64MB');
-			}
-			atomicWrite(file, buffer);
-			log('info', `export written: ${safe} (${buffer.length} bytes) [${ctx.client}]`);
-			return { fileName: safe, bytes: buffer.length, path: file, message: `文件已写入 ${file}` };
-		}
-		case 'eda_blob_get': {
-			const blob = readBlob(toolArgs.handle);
-			if (!blob) {
-				throw new HttpError(404, 'BLOB_NOT_FOUND', '大结果句柄不存在');
-			}
-			const offset = Math.max(0, Number(toolArgs.offset) || 0);
-			const limit = Math.min(Number(toolArgs.limit) || 65536, 262144);
-			const chunk = blob.buffer.subarray(offset, offset + limit);
-			return { handle: toolArgs.handle, name: blob.meta.name, mime: blob.meta.mime, total: blob.buffer.length, offset, bytes: chunk.length, done: offset + chunk.length >= blob.buffer.length, encoding: 'base64', data: chunk.toString('base64') };
-		}
 		default: {
 			if (!EDA_TOOLS.has(name)) {
 				throw new HttpError(404, 'TOOL_NOT_FOUND', `未知工具：${name}`);
@@ -927,7 +831,7 @@ async function callTool(name, toolArgs, ctx) {
 				task = enqueueTask({ name, args: toolArgs, title: toolArgs.intent || name, idempotencyKey: key, client: ctx.client });
 			}
 			catch (error) {
-				if (error.code === 'EDA_OFFLINE') {
+				if (error.code === 'EDA_NOT_CONNECTED') {
 					return { isError: true, status: 'error', error: { code: error.code, message: error.message } };
 				}
 				throw error;
@@ -1066,7 +970,6 @@ function statusPayload() {
 		agents,
 		clients: [...clients.values()].map(c => ({ clientId: c.id, online: isOnline(c), lastSeen: c.lastSeen, eda: c.eda, project: c.context?.project?.name || null, page: c.context?.page?.name || null })),
 		tasks: counts,
-		exportsDir: DIRS.exports,
 	};
 }
 
@@ -1247,7 +1150,7 @@ async function handleRequest(req, res) {
 					return;
 				}
 				const status = ['ok', 'error', 'rejected', 'unknown', 'expired'].includes(body.status) ? body.status : 'error';
-				const result = { status, result: body.result, error: body.error, durationMs: body.durationMs, truncated: !!body.truncated, blobHandle: body.blobHandle || null };
+				const result = { status, result: body.result, error: body.error, durationMs: body.durationMs, truncated: !!body.truncated, blobPath: body.blobPath || null };
 				if (['timeout', 'unknown'].includes(task.state) || task.cancelled) {
 					task.result = result;
 					ok(res, { taskId: task.id, late: true });
@@ -1272,7 +1175,7 @@ async function handleRequest(req, res) {
 			checks.push({ id: 'node', name: 'Node.js', ok: nodeOk, detail: process.version });
 			checks.push({ id: 'port', name: '监听端口', ok: true, detail: `${config.host}:${listenPort}` });
 			const online = onlineClients();
-			checks.push({ id: 'eda', name: 'EDA 扩展', ok: online.length > 0, detail: online.length ? `${online.length} 个在线（${online.map(c => c.eda?.version || '未知版本').join(', ')}）` : '没有在线的 EDA 扩展' });
+			checks.push({ id: 'eda', name: 'EDA 扩展', ok: online.length > 0, detail: online.length ? `${online.length} 个已连接（${online.map(c => c.eda?.version || '未知版本').join(', ')}）` : '没有已连接的 EDA 扩展' });
 			checks.push({ id: 'docs', name: 'API 索引快照', ok: !!docSnapshot, detail: docSnapshot ? `${docSnapshot.types?.length || 0} 个类型（EDA ${docSnapshot.edaVersion || '?'}）` : '尚未上传' });
 			ok(res, { checks, serverTime: now() });
 			return;
@@ -1280,32 +1183,7 @@ async function handleRequest(req, res) {
 		if (pathname === '/v1/blobs' && method === 'POST') {
 			const body = await jsonBody(req);
 			const meta = storeBlob({ name: body.name, mime: body.mime || 'application/json', data: body.data });
-			ok(res, { handle: meta.id, bytes: meta.bytes });
-			return;
-		}
-		if (segments[0] === 'v1' && segments[1] === 'blobs' && segments[2] && method === 'GET') {
-			const out = await callTool('eda_blob_get', { handle: segments[2], offset: url.searchParams.get('offset'), limit: url.searchParams.get('limit') }, { client: 'external' });
-			ok(res, out);
-			return;
-		}
-		if (pathname === '/v1/exports' && method === 'GET') {
-			const client = url.searchParams.get('client') || url.searchParams.get('session');
-			ok(res, { files: client ? listExports(client) : listAllExports() });
-			return;
-		}
-		if (segments[0] === 'v1' && segments[1] === 'exports' && segments[2] && method === 'GET') {
-			const { safe, file } = exportPath(decodeURIComponent(segments[2]), url.searchParams.get('client') || url.searchParams.get('session') || 'external');
-			if (!fs.existsSync(file)) {
-				throw new HttpError(404, 'EXPORT_NOT_FOUND', '文件不存在');
-			}
-			const data = fs.readFileSync(file);
-			res.writeHead(200, {
-				'Content-Type': 'application/octet-stream',
-				'Content-Length': data.length,
-				'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`,
-				...corsHeaders(req),
-			});
-			res.end(data);
+			ok(res, { handle: meta.id, path: meta.path, bytes: meta.bytes });
 			return;
 		}
 		if (pathname === '/v1/docs/snapshot' && method === 'PUT') {

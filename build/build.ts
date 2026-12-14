@@ -6,7 +6,7 @@ import { buildVersionPath, restoreVersion } from './version-utils.ts';
 /**
  * 构建编排：
  *   npm run build      使用 extension.json 的正式版本打包，不修改版本文件
- *   npm run build:dev  临时把版本改成 <version>.<MMDDHHmm> 再打包，结束后还原
+ *   npm run build:dev  临时把版本改成 <version>-<MMDDHHmm> 再打包，结束后还原
  *
  * 流程：version:bump（仅 dev）→ assets → compile → packaged → version:restore（仅 dev）
  */

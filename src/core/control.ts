@@ -5,7 +5,7 @@
  */
 import type { DocType } from './doc-service';
 import type { Host } from './host';
-import type { ActivityEntry, ConnectionConfig, ConnectionState, ContextSnapshot, DocsInfo, ExportFile, Health, McpConfig, RuntimeStatus } from './protocol';
+import type { ActivityEntry, ConnectionConfig, ConnectionState, ContextSnapshot, DocsInfo, Health, McpConfig, RuntimeStatus } from './protocol';
 import { SERVICE_ZIP } from './assets';
 import { BridgeClient, BridgeError } from './bridge-client';
 import { BUNDLED_API_INDEX } from './bundled-index';
@@ -214,21 +214,6 @@ export class BridgeControl {
 	async fetchActivity(limit = 50): Promise<ActivityEntry[]> {
 		const data = await this.client.request<{ activity: ActivityEntry[] }>(`/v1/activity?limit=${limit}`);
 		return data.activity || [];
-	}
-
-	async fetchExports(): Promise<ExportFile[]> {
-		const data = await this.client.request<{ files: ExportFile[] }>('/v1/exports');
-		return data.files || [];
-	}
-
-	async saveExport(file: ExportFile): Promise<void> {
-		const query = file.client ? `?client=${encodeURIComponent(file.client)}` : '';
-		const res = await this.client.download(`/v1/exports/${encodeURIComponent(file.name)}${query}`);
-		if (!res.ok) {
-			throw new BridgeError('EXPORT_FAILED', i18nText(this.host, 'ExportFileMissing', `File not found or already cleaned up (HTTP \${1})`, res.status), res.status);
-		}
-		const blob = await res.blob();
-		await this.host.saveFile(new File([blob], file.name), file.name);
 	}
 
 	async loadLogs(tail = 200): Promise<string[]> {

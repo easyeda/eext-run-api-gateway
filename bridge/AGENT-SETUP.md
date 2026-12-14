@@ -31,12 +31,13 @@
    - 只有你无法启动时，才让用户运行 `<服务目录>/start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`）。
 6. **重载并验证**：
    - 重载 / 重启客户端；
-   - 确认工具列表出现 `eda_context`、`eda_api_*`、`eda_call`、`eda_batch`、`eda_script`、
-     `eda_save_file`、`eda_export_file`、`eda_task_status`、`eda_blob_get`；
+   - 确认工具列表出现 `eda_context`、`eda_api`、`eda_api_search`、`eda_call`、`eda_batch`、`eda_script`、
+     `eda_save_file`、`eda_task_status`；
    - 调用 `eda_context`：
      - 返回当前工程 → 接通；
-     - 返回 `EDA_OFFLINE` → 让用户点顶部菜单 **Run API Gateway → 开启桥接...**（或「设置...」），
-       并保持状态面板打开或最小化；关闭状态面板会断开连接；
+     - 返回 `EDA_NOT_CONNECTED`（扩展未连到桥接服务）→ 让用户点顶部菜单
+       **Run API Gateway → 开启桥接...**（或「设置...」），并保持状态面板打开或最小化；
+       关闭状态面板会断开连接；
      - 连接被拒绝 → 服务未启动或端口不一致。
    - 如果 `config.json` 里 `autoPair=false`，或私有化浏览器版使用公网自定义域名，让用户在
      EDA 设置 → 连接里输入服务窗口显示的配对码。

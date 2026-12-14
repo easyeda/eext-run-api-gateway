@@ -150,7 +150,6 @@
 	"indexUpdated": "API 索引已更新",
 	"RequestTimeout": "请求超过 ${1}ms 未响应",
 	"InvalidResponse": "响应不是 JSON（HTTP ${1}，${2}${3}）",
-	"ExportFileMissing": "文件不存在或已被清理（HTTP ${1}）",
 	"IndexUnsupported": "当前编辑器版本不支持 sys_Help，无法生成索引",
 	"StorageWriteFailed": "写入扩展数据库失败",
 	"EnterPairingCodeInSettings": "请在设置里输入配对码",
@@ -160,8 +159,7 @@
 	"pairCodeInvalid": "配对码错误或已过期",
 	"rateLimited": "配对失败次数过多，请 1 分钟后再试",
 	"unauthorizedPair": "令牌缺失或失效，请重新配对",
-	"edaOffline": "没有在线的 EDA 扩展：请启动本地服务并在扩展里完成配对",
-	"exportNotFound": "文件不存在",
+	"edaNotConnected": "EDA 扩展未连接桥接服务：请打开 Run API Gateway 面板并确认已连接",
 	"clientBusy": "另一宿主正在消费任务",
 	"pairCodeRequired": "当前站点需要输入服务窗口显示的配对码"
 }

@@ -171,15 +171,6 @@ export class BridgeClient {
 		return json.data as T;
 	}
 
-	/** 下载二进制文件（返回原始 Response） */
-	download(path: string): Promise<Response> {
-		const headers: Record<string, string> = { 'X-Client-Id': this.clientId };
-		if (this.token) {
-			headers.Authorization = `Bearer ${this.token}`;
-		}
-		return this.raw(this.base + path, 'GET', undefined, headers);
-	}
-
 	/** 免令牌健康检查；不是本服务或不可达时返回 null */
 	async health(base: string, timeout = 1500): Promise<Health | null> {
 		try {

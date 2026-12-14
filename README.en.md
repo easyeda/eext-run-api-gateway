@@ -117,11 +117,11 @@ both enabled can send the agent down the wrong path. When upgrading:
 | Settings says "local service not found" | Service window closed; external interaction disabled; port outside 49800-49809 |
 | I previously installed easyeda-api / the old extension | Remove or disable the old `easyeda-api` skill so it stops using the 49620-49629 WebSocket bridge |
 | Pairing code always wrong | A code is only needed when `autoPair: false`; it rotates every 10 minutes, use the latest one |
-| AI gets `EDA_OFFLINE` | Local service not running, EDA not connected, or the status panel was closed; reopen it from the menu |
+| AI gets `EDA_NOT_CONNECTED` | The **EDA extension is not connected to the bridge**; the service may be stopped, the panel closed, or the connection dropped. Reopen the bridge from the menu |
 | AI says an API does not exist | Call `eda_context` first; the browser edition lacks system APIs |
 | Agent cannot connect after moving the installed service folder | Stop and restart the service, then update the `bridge.mjs` path in the agent's MCP config |
 | Does WorkBuddy stdio need the bat first? | No; `--mcp-stdio` starts the background service automatically (`autoPair: true`). HTTP still needs the service running |
-| Saving fails in the browser edition | No `sys_FileSystem`; use `eda_export_file` |
+| Saving fails in the browser edition | No `sys_FileSystem`; have the agent use `eda_script` to return base64 and write the file itself |
 | Not sure whether the AI supports MCP | Look for "MCP / MCP Servers / Connectors" in its settings |
 
 ---
@@ -137,7 +137,7 @@ GUI agent (Trae / WorkBuddy / Codex GUI ...)      CLI agent (Codex CLI / Claude 
                     └──────────────┬───────────────────────┘
                                    ▼
                          bridge.mjs (local background service)
-                     pairing / task queue / MCP / exports / logs
+                     pairing / task queue / MCP / files / logs
                                    │ long-poll tasks, post results
                                    ▼
                     EDA extension entry (runs after the menu opens, executes eda_* calls)
@@ -188,14 +188,13 @@ The settings page generates ready-to-copy JSON.
 | Tool | Purpose |
 |---|---|
 | `eda_context` | Project, document, page, selection, EDA version, client/browser mode, system API capabilities |
-| `eda_api_overview` / `eda_api_search` / `eda_api_class` / `eda_api_method` | Query EDA API docs and index |
+| `eda_api` | Progressive namespace / class / method lookup |
+| `eda_api_search` | Keyword search over the API index |
 | `eda_call` | Call `eda.<class>.<method>(...args)` |
 | `eda_batch` | Several calls in one round trip |
 | `eda_script` | Run an async function body with `eda` injected |
 | `eda_save_file` | Call a file-returning API; pass `path` to write into the workspace, omit it to open the save dialog |
-| `eda_export_file` | Write agent-generated content; pass `path` for the workspace, omit it for the export folder |
 | `eda_task_status` | Query task state |
-| `eda_blob_get` | Page through large results |
 
 The API index usually needs no manual work: when the runtime starts after opening the bridge, it compares
 the current EDA version with the existing index and rebuilds/uploads it in the background when the versions
@@ -209,9 +208,11 @@ Whether to write files and where is decided by the agent based on the user's wor
 - Files produced by editor APIs (Gerber, BOM, pick-and-place, STEP, PDF): use `eda_save_file`.
   Pass `path` (absolute path including the filename) to write into the workspace; omit it to open the
   system save dialog.
-- Agent-generated content: use `eda_export_file`.
-  Pass `path` to write into the workspace; omit it to write to
-  `%LOCALAPPDATA%\easyeda-gateway\exports\<client>` (macOS / Linux: `~/.config/easyeda-gateway/exports/<client>`).
+- Agent-generated content (reports, CSV, scripts): write it directly with the agent's own filesystem;
+  no MCP call is needed.
+
+When a single tool result exceeds 256 KB, the bridge writes the full JSON to the `blobs/` folder and
+returns a `path` plus a preview; the agent reads that file directly.
 
 ## Browser edition
 
@@ -219,15 +220,18 @@ The browser edition has no desktop system APIs:
 
 - `eda_context.eda.capabilities.systemApi` is `false`;
 - unavailable calls return `API_UNAVAILABLE_IN_BROWSER`;
-- `eda_save_file` returns `UNSUPPORTED_IN_BROWSER`; use `eda_export_file`.
+- `eda_save_file` returns `UNSUPPORTED_IN_BROWSER`; to save an EDA-generated file, use
+  `eda_script` to return base64 and write it with the agent's own filesystem.
 
 ## Security
 
 - The service listens on `127.0.0.1` only; every endpoint except health and pairing needs a Bearer token.
 - No bridge-side approval: anyone holding the token can call every EDA API, including `sys_*`.
 - Enable write confirmations in your AI client and back up important projects.
-- `eda_save_file` / `eda_export_file` can write to any absolute path chosen by the agent; verify the workspace path.
-- The browser edition only accepts cross-origin requests from official JLCEDA / EasyEDA domains and https subdomains.
+- `eda_save_file` can write to any absolute path chosen by the agent; verify the workspace path.
+- Browser cross-origin: public cloud accepts official JLCEDA / EasyEDA domains; local / intranet
+  private deployments are allowed automatically; a public custom-domain private deployment needs the
+  pairing code the first time.
 
 ## Development and layout
 
@@ -243,7 +247,7 @@ npm run index:generate   # rebuild the bundled API index (runtime index updates 
 |---|---|
 | `src/index.ts` | Extension entry: background runtime, menu, status/settings windows |
 | `src/core/runtime.ts` | Background runtime: connection, heartbeat, task poll, execution |
-| `src/core/control.ts` | Settings control: pairing, status, MCP config, exports, logs, diagnostics |
+| `src/core/control.ts` | Settings control: pairing, status, MCP config, logs, diagnostics |
 | `src/core/executor.ts` | Task execution and result normalization |
 | `iframe/src/` | Settings panel source (no framework) |
 | `bridge/bridge.mjs` | Local bridge service (single file, zero dependencies) |
@@ -254,6 +258,6 @@ npm run index:generate   # rebuild the bundled API index (runtime index updates 
 
 1. Remove Run API Gateway in **Advanced -> Extension Manager**.
 2. Delete the extracted service folder.
-3. To remove tokens, logs, and exports, delete `%LOCALAPPDATA%\easyeda-gateway`
+3. To remove tokens and logs, delete `%LOCALAPPDATA%\easyeda-gateway`
    (macOS / Linux: `~/.config/easyeda-gateway`).
 4. Delete `%LOCALAPPDATA%\easyeda-gateway\node` if you no longer need the portable Node.js.
