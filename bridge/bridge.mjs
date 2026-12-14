@@ -541,7 +541,9 @@ const tasks = new Map();
 const clientPolls = new Map(); // clientId -> { leaseId, deliver }
 const toolCallIndex = new Map(); // 幂等键 -> taskId
 
-const TASK_TIMEOUT_MS = { eda_script: 120000, eda_batch: 120000, eda_save_file: 600000 };
+// 任务超时特判（§6）：eda_pcb（start_auto_route / import_changes / set_layers）与 eda_view（take_screenshot_3d）600s；
+// eda_library（向导 / 文档源码 / 渲染）与 eda_export（制造文件导出）也可能偏慢；其余默认 execMs
+const TASK_TIMEOUT_MS = { eda_script: 120000, eda_batch: 120000, eda_pcb: 600000, eda_view: 600000, eda_check: 300000, eda_library: 600000, eda_export: 600000, eda_project: 120000, eda_schematic: 120000, eda_order: 120000 };
 
 function publicTask(task) {
 	return {
@@ -563,7 +565,7 @@ function enqueueTask({ name, args, title, idempotencyKey, client }) {
 	}
 	const consumer = pickClient();
 	if (!consumer) {
-		throw new HttpError(503, 'EDA_NOT_CONNECTED', 'EDA 扩展未连接到桥接服务：请打开 Run API Gateway 面板并确认已连接');
+		throw new HttpError(503, 'EDA_NOT_CONNECTED', 'The EDA extension is not connected to the bridge: open the Run API Gateway panel from the menu and make sure it is connected');
 	}
 	const timeoutMs = Math.min(TASK_TIMEOUT_MS[name] || config.timeouts.execMs, config.timeouts.taskMaxMs);
 	const task = {
@@ -639,7 +641,7 @@ function sweepTasks() {
 		switch (task.state) {
 			case 'queued':
 				if (!consumers().length) {
-					finishTask(task, 'error', { status: 'error', error: { code: 'EDA_NOT_CONNECTED', message: 'EDA 扩展连接已断开，任务未执行' } });
+					finishTask(task, 'error', { status: 'error', error: { code: 'EDA_NOT_CONNECTED', message: 'The EDA extension disconnected before the task ran' } });
 				}
 				else {
 					pump();
@@ -658,10 +660,10 @@ function sweepTasks() {
 			case 'claimed':
 			case 'running':
 				if (!isOnline(client)) {
-					finishTask(task, 'unknown', { status: 'unknown', error: { code: 'TASK_UNKNOWN', message: 'EDA 扩展连接中断，操作结果未知；请先读取状态再决定是否重试' } });
+					finishTask(task, 'unknown', { status: 'unknown', error: { code: 'TASK_UNKNOWN', message: 'The EDA extension connection dropped and the result is unknown; query eda_task to retrieve the late result — do not blindly retry writes' } });
 				}
 				else if (t > task.expiresAt) {
-					finishTask(task, 'timeout', { status: 'unknown', error: { code: 'TASK_TIMEOUT', message: `执行超过 ${task.timeoutMs}ms 未返回，结果未知；请先读取状态再决定是否重试` } });
+					finishTask(task, 'timeout', { status: 'unknown', error: { code: 'TASK_TIMEOUT', message: `Execution exceeded ${task.timeoutMs}ms and the result is unknown; query eda_task to retrieve the late result — do not blindly retry writes` } });
 				}
 				break;
 			default:
@@ -713,17 +715,17 @@ function storeBlob({ name, mime, data }) {
 let docSnapshot = null;
 
 function loadDocSnapshot() {
-	const files = fs.readdirSync(DIRS.docs).filter(name => name.startsWith('snapshot-') && name.endsWith('.json')).sort();
+	const files = fs.readdirSync(DIRS.docs).filter(name => name.startsWith('get_snapshot-') && name.endsWith('.json')).sort();
 	if (!files.length) {
 		return;
 	}
 	docSnapshot = readJsonFile(path.join(DIRS.docs, files.at(-1)), null);
 }
 
-function saveDocSnapshot(snapshot) {
-	const version = String(snapshot.edaVersion || 'unknown').replace(/[^\w.-]/g, '_');
-	safe(() => atomicWrite(path.join(DIRS.docs, `snapshot-${version}.json`), JSON.stringify(snapshot)));
-	docSnapshot = snapshot;
+function saveDocSnapshot(get_snapshot) {
+	const version = String(get_snapshot.edaVersion || 'unknown').replace(/[^\w.-]/g, '_');
+	safe(() => atomicWrite(path.join(DIRS.docs, `get_snapshot-${version}.json`), JSON.stringify(get_snapshot)));
+	docSnapshot = get_snapshot;
 }
 
 function searchDocs(query, limit = 20) {
@@ -761,7 +763,7 @@ function searchDocs(query, limit = 20) {
 			}
 		}
 		if (score) {
-			results.push({ type: type.name, comment: type.comment, callPath: type.callPath, kind: type.kind, score, methods: methods.slice(0, 12) });
+			results.push({ className: type.name, comment: type.comment, callPath: type.callPath, kind: type.kind, score, methods: methods.slice(0, 12) });
 		}
 	}
 	results.sort((a, b) => b.score - a.score);
@@ -772,57 +774,334 @@ function searchDocs(query, limit = 20) {
 /* MCP 工具                                                             */
 /* ------------------------------------------------------------------ */
 
-const EDA_TOOLS = new Set(['eda_context', 'eda_api', 'eda_call', 'eda_batch', 'eda_script', 'eda_save_file']);
+const EDA_TOOLS = new Set(['eda_context', 'eda_api', 'eda_project', 'eda_library', 'eda_call', 'eda_batch', 'eda_script', 'eda_pcb', 'eda_schematic', 'eda_check', 'eda_export', 'eda_view', 'eda_order']);
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
+const actionEnum = values => ({ type: 'string', enum: values, description: 'Action name, see the parameter descriptions' });
+const pointArray = { type: 'array', description: 'Point list [[x, y], …] with finite numeric coordinates', items: { type: 'array', items: { type: 'number' } } };
+
 const MCP_TOOLS = [
-	{ name: 'eda_context', description: '获取当前 EDA 上下文：runtime（desktop/browser）、工程、文档、图页、选中对象、EDA 版本与系统接口能力。任何操作前先调用。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_api', description: '渐进查询 EDA API：不传 className 返回命名空间类型总览；传 className 返回类方法列表与 callPath；再传 methodName 返回完整签名（参数、返回值、是否异步、示例）。', inputSchema: { type: 'object', properties: { namespace: { type: 'string', enum: ['eda', 'format', 'external'], description: '默认 eda' }, className: { type: 'string' }, methodName: { type: 'string' } }, additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_api_search', description: '按关键字检索 EDA API 的类型与方法（本地索引，来自当前 EDA 版本的 sys_Help 快照）。', inputSchema: { type: 'object', properties: { query: { type: 'string', description: '关键字，如 网表、netlist、place' }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, required: ['query'], additionalProperties: false }, annotations: READ_ONLY },
-	{ name: 'eda_call', description: '调用 EDA 扩展 API：eda.<class>.<method>(...args)。调用前先用 eda_api 确认签名。桥接不做审批，调用会直接执行，请自行确认操作安全。', inputSchema: { type: 'object', properties: { className: { type: 'string', description: '类实例对象名，如 sch_PrimitiveComponent；也接受类型名 SCH_PrimitiveComponent' }, method: { type: 'string', description: '方法名，如 create' }, args: { type: 'array', description: '按位置排列的参数', items: {} }, intent: { type: 'string', description: '一句话说明这次调用的目的（写入日志）' } }, required: ['className', 'method', 'args', 'intent'], additionalProperties: false }, annotations: WRITE },
-	{ name: 'eda_batch', description: '顺序执行多次调用，一次往返；任一步失败即停止（stopOnError 默认 true）。调用会直接执行，桥接不做审批。', inputSchema: { type: 'object', properties: { calls: { type: 'array', items: { type: 'object', properties: { className: { type: 'string' }, method: { type: 'string' }, args: { type: 'array', items: {} } }, required: ['className', 'method', 'args'], additionalProperties: false } }, intent: { type: 'string', description: '一句话说明这批调用的目的' }, stopOnError: { type: 'boolean' } }, required: ['calls', 'intent'], additionalProperties: false }, annotations: WRITE },
-	{ name: 'eda_script', description: '在 EDA 运行时执行一段异步函数体（注入 eda）。调用会直接执行，桥接不做审批；仅在结构化调用无法完成时使用。', inputSchema: { type: 'object', properties: { code: { type: 'string', description: '异步函数体，可使用 eda，return 返回结果' }, intent: { type: 'string' } }, required: ['code', 'intent'], additionalProperties: false }, annotations: WRITE },
-	{ name: 'eda_save_file', description: '调用一个会返回文件的 EDA 接口，并把结果写入本地文件。传 path 时直接写到该绝对路径（适合用户工作区）；不传 path 时弹出系统保存对话框。适合 Gerber、BOM、坐标、STEP、PDF 等能由编辑器直接产出的文件。仅桌面客户端可用；浏览器版请用 eda_script 返回 base64，由 Agent 自己写盘。', inputSchema: { type: 'object', properties: { className: { type: 'string', description: '类实例对象名，如 pcb_ManufactureData' }, method: { type: 'string', description: '方法名，如 getGerberFile' }, args: { type: 'array', description: '按位置排列的参数', items: {} }, fileName: { type: 'string', description: '保存时使用的文件名（含扩展名）；不填则用接口返回文件自己的名字' }, path: { type: 'string', description: '目标绝对路径（包含文件名）；填写后直接写入，不弹保存对话框' }, intent: { type: 'string', description: '一句话说明这次调用的目的（写入日志）' } }, required: ['className', 'method', 'args', 'intent'], additionalProperties: false }, annotations: WRITE },
-	{ name: 'eda_task_status', description: '查询某个工具任务的状态（结果未知或超时时使用）。', inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'], additionalProperties: false }, annotations: READ_ONLY },
+	{
+		name: 'eda_context',
+		description: 'Get the current EDA runtime environment and canvas selection: runtime (desktop/browser), EDA version, isClient/isWeb, privateEdition/edition, mode, capabilities (systemApi/saveFile), canvas selection. Always the first call of a task; for project / document / page state use eda_project status.',
+		inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+		annotations: READ_ONLY,
+	},
+	{
+		name: 'eda_api',
+		description: 'Query the EDA API docs: `query` runs keyword search (answered from the bridge-side local index); without className returns the namespace overview; with className returns the class method list; with className + methodName returns the full signature. Semantic tools already probe versions internally — you only need this before using eda_call / eda_batch / eda_script.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				query: { type: 'string', description: 'Keyword search, e.g. netlist, pour; mutually exclusive with className/methodName' },
+				limit: { type: 'integer', minimum: 1, maximum: 50 },
+				namespace: { type: 'string', enum: ['eda', 'format', 'external'], description: 'Defaults to eda' },
+				className: { type: 'string', description: 'Type name, e.g. LIB_Device' },
+				methodName: { type: 'string' },
+			},
+			additionalProperties: false,
+		},
+		annotations: READ_ONLY,
+	},
+	{
+		name: 'eda_project',
+		description: 'Project-domain operations: get_status returns the current project / open documents / page list / Board association; list_projects lists projects across teams; open_project opens a project; open_page opens a page (returns tabId); save_document saves the active document; close_document closes it (waits for persist first).',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['get_status', 'list_projects', 'open_project', 'open_page', 'save_document', 'close_document']),
+				scope: { type: 'string', enum: ['current', 'all'], description: 'list: defaults to the current team; all iterates every team' },
+				name: { type: 'string', description: 'open / open_page: project or page name' },
+				uuid: { type: 'string', description: 'Target project or page by UUID directly' },
+				page: { type: 'string', description: 'open_page: page name (schematic page or PCB)' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_library',
+		description: 'Library operations: list_libraries lists usable libraries; search_devices searches devices (scope: system/personal/all-user/library/project; lcsc only under system); search_footprints / search_models3d search footprints and 3D models; bind_footprint / bind_model3d bind associations; copy_entry copies an entry into the project library or another writable library; create_device / create_footprint / create_symbol build a skeleton plus geometry (wizard params for standard packages; get_source + update_source for irregular ones); modify_entry edits attributes; render_entry returns a render image for visual check. System libraries are read-only — copy first. Placing devices onto the canvas is eda_schematic / eda_pcb place_component.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['list_libraries', 'search_devices', 'search_footprints', 'search_models3d', 'bind_footprint', 'bind_model3d', 'copy_entry', 'create_device', 'create_footprint', 'create_symbol', 'get_source', 'update_source', 'modify_entry', 'render_entry']),
+				scope: { type: 'string', enum: ['system', 'personal', 'project', 'library', 'all-user'] },
+				query: { type: 'string', description: 'Search keyword' },
+				limit: { type: 'integer', minimum: 1, maximum: 50 },
+				lcsc: { type: 'string', description: 'LCSC part number (only with scope: system)' },
+				libraryUuid: { type: 'string', description: 'Owner library UUID (required when scope: library; also the owner library for bind / modify / copy / create / render / place)' },
+				targetUuid: { type: 'string', description: 'bind_* / modify: target device or footprint UUID' },
+				footprintUuid: { type: 'string' },
+				footprintLibraryUuid: { type: 'string' },
+				modelUuid: { type: 'string' },
+				modelLibraryUuid: { type: 'string' },
+				modelName: { type: 'string' },
+				target: { type: 'string', enum: ['device', 'footprint'], description: 'bind_model3d / modify / render: object type' },
+				kind: { type: 'string', enum: ['device', 'footprint', 'symbol'], description: 'copy_entry / modify_entry / render_entry: entry type (create uses the dedicated create_device / create_footprint / create_symbol actions)' },
+				sourceUuid: { type: 'string' },
+				sourceLibraryUuid: { type: 'string' },
+				targetLibraryUuid: { type: 'string', description: 'copy: target library; "project" means the current project library' },
+				newName: { type: 'string' },
+				name: { type: 'string', description: 'create: entry name' },
+				classification: { type: 'array', items: {} },
+				association: { type: 'object', description: 'create device: initial symbol / footprint association' },
+				property: { type: 'object', description: 'create device: designator / addIntoBom / addIntoPcb' },
+				description: { type: 'string' },
+				parameters: { type: 'object', description: 'modify: attribute key-values (keys per the structure returned by get)' },
+				uuid: { type: 'string', description: 'modify / render / get_source / update_source: entry UUID' },
+				wizard: { type: 'object', description: 'create_footprint / create_symbol: wizard params (TLIB_FootprintWizardParams, millimetres; fields via eda_api on ILIB_FootprintWizard*Params)' },
+				source: { type: 'string', description: 'update_source: the rewritten document source (read it back with get_source first; never author from scratch)' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_call',
+		description: 'Single low-level call `eda.<className>.<method>(...args)`. Prefer the semantic tools (eda_pcb etc.) when they cover the action; you must confirm the signature and enums with eda_api first. Executes directly with no approval gate.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				className: { type: 'string', description: 'Type name (e.g. sch_PrimitiveComponent) or runtime object name' },
+				method: { type: 'string' },
+				args: { type: 'array', description: 'Positional arguments', items: {} },
+				intent: { type: 'string', description: 'One-line purpose of this call (written to the log)' },
+			},
+			required: ['className', 'method', 'args', 'intent'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_batch',
+		description: 'Run several eda_call items sequentially in one round trip; with commandGroup: true the calls run inside an atomic PCB command group (v4.1.93+, rolled back entirely on failure). Confirm each signature with eda_api first.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				calls: { type: 'array', items: { type: 'object', properties: { className: { type: 'string' }, method: { type: 'string' }, args: { type: 'array', items: {} } }, required: ['className', 'method', 'args'], additionalProperties: false } },
+				intent: { type: 'string' },
+				stopOnError: { type: 'boolean', description: 'Defaults to true' },
+				commandGroup: { type: 'boolean', description: 'Atomic PCB batching (v4.1.93+); ignored on schematics' },
+			},
+			required: ['calls', 'intent'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_script',
+		description: 'Execute an async function body inside the EDA runtime (`eda` injected); 120s timeout. Use only when eda_call / eda_batch / the semantic tools cannot do the job; returned File/Blob values come back as summaries — convert to base64 inside the script when you need the content. Executes directly with no approval gate.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				code: { type: 'string', description: 'Async function body; `eda` is available, return the result' },
+				intent: { type: 'string' },
+			},
+			required: ['code', 'intent'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_pcb',
+		description: 'PCB operations: get_snapshot; set_outline board outline (explicit coordinates; rect x/y is the TOP-LEFT corner, Y grows upward); add_pour dynamic copper / add_fill static copper (explicit point list, copper regions rebuilt automatically); get_stackup / set_layers stackup and layer count; place_component places a library device (footprint required); move_components moves components by designator; route_tracks explicit coordinates; start_auto_route automatic routing (defaults to ULTRA_FAST, keeps existing routing, cancellable); add_vias; set_designator moves / rotates the designator text (values stay synced from the schematic); delete_primitives; import_changes schematic→PCB (creates the Board and activates the PCB automatically). All coordinates must be passed explicitly — no automatic layout.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['get_snapshot', 'set_outline', 'pour', 'fill', 'get_stackup', 'set_layers', 'set_stackup', 'place_component', 'move', 'route', 'start_auto_route', 'via', 'set_designator', 'delete', 'import_changes']),
+				libraryUuid: { type: 'string', description: 'place_component: owner library UUID' },
+				deviceUuid: { type: 'string', description: 'place_component: device UUID from eda_library search' },
+				shape: { type: 'string', enum: ['rect', 'polyline'], description: 'set_outline' },
+				rect: { type: 'object', description: 'set_outline rect: { x, y (top-left), width, height, cornerRadius }' },
+				points: pointArray,
+				lineWidth: { type: 'number' },
+				replaceExisting: { type: 'boolean', description: 'set_outline: must pass true explicitly to replace an existing outline' },
+				net: { type: 'string', description: 'pour / route / via: net name' },
+				layer: { type: 'number', description: 'Copper layer: 1 = top (place_component target layer)' },
+				x: { type: 'number', description: 'place_component: X coordinate (mil)' },
+				y: { type: 'number', description: 'place_component: Y coordinate (mil)' },
+				fillMethod: { type: 'string', enum: ['solid', '45grid', '90grid'], description: 'pour fill style' },
+				fillMode: { type: 'string', enum: ['solid', 'mesh', 'innerElectrical'], description: 'fill mode' },
+				pourName: { type: 'string' },
+				priority: { type: 'number', description: 'pour: priority within the layer, 0 first' },
+				preserveSilos: { type: 'boolean' },
+				count: { type: 'number', description: 'set_layers: even number 2–32' },
+				layers: { type: 'array', description: 'set_stackup: stackup definitions (alpha; unsupported on most versions)' },
+				items: { type: 'array', description: 'move_components: [{ designator | primitiveId, x, y, rotation?, layer? }]; set_designator: [{ designator | primitiveId, x?, y?, rotation? }] (moves / rotates the designator TEXT; values stay synced from the schematic)' },
+				allowOutsideBoard: { type: 'boolean', description: 'move: allow placing outside the board outline (rejected by default)' },
+				tracks: { type: 'array', description: 'route: [{ net?, layer, points, width }]' },
+				optimization: { type: 'number', description: 'start_auto_route: defaults to 2 (ULTRA_FAST)' },
+				existingPrimitiveMode: { type: 'string', description: 'start_auto_route: existing routing is kept by default; "remove" must be passed explicitly' },
+				clearFirst: { type: 'boolean', description: 'start_auto_route: run clearRouting(all) before routing' },
+				engineConfig: { type: 'object', description: 'start_auto_route ultra-fast engine config (fields via eda_api on IPCB_AutoRouteEngineConfig)' },
+				timeoutMs: { type: 'number', description: 'start_auto_route polling cap, default 540000; the job is cancelled via cancelAutoJob on timeout' },
+				vias: { type: 'array', description: 'via: [{ net?, x, y, diameter, holeDiameter }]' },
+				designators: { type: 'array', items: { type: 'string' }, description: 'delete: by designator' },
+				primitiveIds: { type: 'array', items: { type: 'string' }, description: 'delete: by primitive ID' },
+				schematicUuid: { type: 'string', description: 'import_changes: schematic entity UUID (NOT the page UUID)' },
+				pcbUuid: { type: 'string' },
+				pcbName: { type: 'string', description: 'import_changes: target PCB (opened automatically when inactive)' },
+				createIfMissing: { type: 'boolean', description: 'import_changes: create the Board when missing (default true)' },
+				force: { type: 'boolean', description: 'import_changes: default true skips the confirmation dialog; false shows it (pendingConfirmation)' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_schematic',
+		description: 'Schematic operations: get_snapshot (includes pin geometry); place_component places a library device onto the page (Source add on v4.1.83+, canvas fallback); move components by explicit coordinates; wire draws wires (horizontal / vertical only; an endpoint connects only when it lands on a pin); add_net_label net labels (v4+); add_net_flag power / ground flags; set_page_size page size (A3 / A4); set_designator renames and moves / rotates the designator text (uniqueness validated for the whole batch); delete; import_changes PCB→schematic.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['get_snapshot', 'place_component', 'move', 'wire', 'add_net_label', 'add_net_flag', 'set_page_size', 'set_designator', 'delete', 'import_changes']),
+				libraryUuid: { type: 'string', description: 'place_component: owner library UUID' },
+				deviceUuid: { type: 'string', description: 'place_component: device UUID from eda_library search' },
+				includePins: { type: 'boolean', description: 'get_snapshot: read pin geometry, default true' },
+				items: { type: 'array', description: 'move_components: [{ designator | primitiveId, x, y, rotation?, mirror? }]; set_designator: [{ from | primitiveId, to?, x?, y?, rotation? }] — `to` renames, x / y / rotation moves / rotates the designator TEXT' },
+				wires: { type: 'array', description: 'wire: [{ net?, points }] with horizontal / vertical polylines' },
+				x: { type: 'number' },
+				y: { type: 'number' },
+				net: { type: 'string' },
+				flagType: { type: 'string', enum: ['Power', 'Ground', 'AnalogGround', 'ProtectGround'] },
+				size: { type: 'string', enum: ['A3', 'A4'] },
+				from: { type: 'string' },
+				to: { type: 'string' },
+				designators: { type: 'array', items: { type: 'string' } },
+				primitiveIds: { type: 'array', items: { type: 'string' } },
+				pageUuid: { type: 'string' },
+				pageName: { type: 'string', description: 'import_changes: target page opened automatically when inactive' },
+				force: { type: 'boolean', description: 'import_changes: default true; false shows the confirmation dialog (pendingConfirmation)' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_check',
+		description: 'Post-write verification (read-only): get_netlist returns the netlist text (pair with expect and verify yourself); run_drc runs DRC (target: schematic / pcb; with strict, warnings also count as failures); get_unrouted lists PCB unconnected ratlines. ok:true + passed:false means "check failed", not a tool error.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['get_netlist', 'run_drc', 'get_unrouted']),
+				format: { type: 'string', description: 'get_netlist: defaults to Protel2' },
+				expect: { type: 'array', description: 'get_netlist: expected [{ pin, net }] list (the raw netlist is returned; parsing is up to you)' },
+				target: { type: 'string', enum: ['schematic', 'pcb'] },
+				strict: { type: 'boolean', description: 'Default false; true counts warnings as failures' },
+				includeGroups: { type: 'boolean', description: 'pcb drc: default true' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: READ_ONLY,
+	},
+	{
+		name: 'eda_export',
+		description: 'Save EDA-produced files (absorbs the old eda_save_file): presets export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist (the PCB or schematic interface is picked from the active document) plus `save_file` as the generic escape hatch for any file-returning API. Desktop: with path writes directly (no overwrite; overwrite: true deletes first), without path opens the save dialog; browser edition returns base64. BOM / pick-and-place files are UTF-16 LE + TSV. Do not use this for content you generate yourself.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['export_bom', 'export_gerber', 'export_pick_place', 'export_step', 'export_pdf', 'export_netlist', 'save_file']),
+				format: { type: 'string', description: 'export_bom / export_pick_place / export_netlist format' },
+				path: { type: 'string', description: 'Absolute target path (with file name); omit to open the save dialog; ignored on the browser edition which returns base64' },
+				fileName: { type: 'string' },
+				overwrite: { type: 'boolean', description: 'Default false: existing file fails with SAVE_FAILED; true deletes first' },
+				className: { type: 'string', description: 'save_file: file-returning API class' },
+				method: { type: 'string', description: 'save_file: method name' },
+				args: { type: 'array', items: {} },
+				intent: { type: 'string', description: 'One-line purpose of this export (written to the log)' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_task',
+		description: 'Query a task state by taskId: after a lost response or TASK_TIMEOUT, read this to retrieve the late result instead of blindly retrying (retrying a write causes double imports / duplicate copper). Answered directly by the bridge.',
+		inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'], additionalProperties: false },
+		annotations: READ_ONLY,
+	},
+	{
+		name: 'eda_view',
+		description: 'Visual verification: take_screenshot takes a 2D image; take_screenshot_3d opens the PCB 3D preview and captures it (v4.1.112+; keepPreview: false closes the preview page); zoom_to_all / zoom_to_region / zoom_to_selected adjust the viewport. The capture APIs are all beta; desktop writes via path, browser edition returns base64.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['take_screenshot', 'take_screenshot_3d', 'zoom_to_all', 'zoom_to_region', 'zoom_to_selected']),
+				tabId: { type: 'string' },
+				keepPreview: { type: 'boolean', description: 'take_screenshot_3d: default false closes the preview page' },
+				path: { type: 'string' },
+				fileName: { type: 'string' },
+				overwrite: { type: 'boolean' },
+				x1: { type: 'number' },
+				y1: { type: 'number' },
+				x2: { type: 'number' },
+				y2: { type: 'number' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
+	{
+		name: 'eda_order',
+		description: 'Ordering entry (external action): order_pcb / order_smt / order_components / order_layout / order_shell3d. Defaults to returning only the order-page URL — never opens a page or submits an order; pass open: true to open it via sys_Window.open (the browser edition fails with UNSUPPORTED_IN_BROWSER and puts the URL in the message). Preconditions (DRC / BOM, explicit user request) are documented conventions enforced by your client-side write confirmations. layout has no schematic interface; the associated PCB is activated via the Board automatically.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				action: actionEnum(['order_pcb', 'order_smt', 'order_components', 'order_layout', 'order_shell3d']),
+				open: { type: 'boolean', description: 'Default false returns the URL only; true opens the order page' },
+				confirm: { type: 'boolean', description: 'Legacy fallback only: when the URL APIs are missing (< v4.1.115), allows place*Order to open the in-EDA order dialog (no URL returned)' },
+			},
+			required: ['action'],
+			additionalProperties: false,
+		},
+		annotations: WRITE,
+	},
 ];
 
-const SERVER_INSTRUCTIONS = `你是通过 MCP 操作嘉立创EDA专业版的 Agent。
-- 任何操作前先调用 eda_context，确认当前工程、文档、图页和 runtime。
-- 先读 eda_context.eda.version，再用 eda_api_search / eda_api 确认当前版本有该 API；v3.2.x 没有 sch_Source* / waitFor* 等 v4.1 API，不要照搬示例，改用画布 API。
-- 调用任何 eda_call / eda_batch / eda_save_file 前，必须用 eda_api 确认类、方法签名和枚举；没查不得调用。参数名是 className（不是 class）。
-- eda_context.runtime 为 "browser" 表示连接的是在线浏览器版，不是桌面客户端；此时没有 sys_* 等系统级接口，需要 EDA 产出的文件时用 eda_script 返回 base64，由 Agent 自己写盘。
-- eda_context.eda.privateEdition 为 true 表示私有化部署；私有化部署可能是专属客户端（runtime=desktop）或浏览器版（runtime=browser），以 runtime 为准。私有化/内网浏览器版自动允许 origin；公网自定义域名的私有化部署首次需要用户输入服务窗口的配对码。
-- 不要根据 mode 猜测运行环境，以 runtime / eda.isClient 为准（isClient=false 即浏览器版）。
-- 所有 eda_* 调用都会直接执行，EDA 侧没有审批、没有权限模式；请在你自己的客户端里做好写操作确认。
-- 浏览器版 / 私有化部署：Source API 属于 v4.1.83+ 的版本能力，v4.1+ 浏览器同样可用；v3.2.x 客户端和浏览器都没有，部分 v3.2 浏览器调用会 TASK_TIMEOUT 并导致 EDA_NOT_CONNECTED，改用画布 API。
-- 写线后必须用 sch_Netlist.getNetlist 逐引脚核对网络；ok:true 不代表连接正确，不同网络的导线端点重合会串网。
-- openDocument 传图页 UUID，不是文档 UUID；waitForDocumentReady 超时后用 eda_context 确认。
-- 手动 HTTP 调 /mcp 只带 Bearer + 唯一 idempotency key，不要带 X-Client-Id / X-Lease-Id；EDA_NOT_CONNECTED 表示扩展未连到桥接，先核对扩展面板状态。
-- 面板已连接但出现 undefined.forEach 等扩展内部异常时，刷新浏览器页面 / 重开客户端；只有网关进程退出才重启服务。
-- 写文件时优先用用户工作区的绝对路径：eda_save_file 传 path，不传才弹保存对话框；Agent 自己生成的内容直接用自己的文件系统写，不需要走 MCP。
-- 调用未知结果时先用 eda_task_status 查询，不要直接重试，避免重复操作。`;
+const SERVER_INSTRUCTIONS = `You are an agent operating JLCEDA Pro (EasyEDA Pro) through MCP.
+- Prefer the semantic tools: eda_project (project / pages), eda_pcb / eda_schematic (explicit-coordinate editing), eda_check (post-write verification), eda_export (file output), eda_view (take_screenshot inspection), eda_library (library search / create / binding), eda_order (ordering, URL-only by default). eda_call / eda_batch / eda_script are fallbacks for what the semantic tools do not cover.
+- Start every task with eda_context to read the runtime and version; use eda_project status for project / document state.
+- The semantic tools (eda_pcb / eda_schematic / eda_library …) already probe versions and degrade for v3.2 internally — use them directly; do not hand-roll low-level APIs for actions they already cover. On failure handle by error.code: DOC_NOT_ACTIVE → open the target page with eda_project open_page; UNSUPPORTED_IN_VERSION → the capability does not exist on this version; DOC_TYPE_MISMATCH → switch to the right document type first.
+- Only eda_call / eda_batch / eda_script require confirming the signature and enums with eda_api({ className, methodName }) first (never call unchecked; the parameter name is className, not class). Keyword search is eda_api({ query }).
+- After wiring / changing connections run eda_check({ action: "get_netlist" }); after layout / routing run eda_check({ action: "run_drc", target: "pcb" }); use eda_view take_screenshot to inspect results visually. ok:true only means the call executed, not that the result is correct.
+- eda_context.runtime === "browser" means the browser edition: no sys_* system APIs; eda_export returns base64 there (results over 256KB go to a blobs file) — write files with your own filesystem.
+- eda_context.eda.privateEdition === true means a private deployment; it may be a dedicated client (runtime=desktop) or the browser edition — trust runtime.
+- Long actions (start_auto_route / import_changes / take_screenshot_3d) get a 600s timeout budget; on TASK_TIMEOUT read eda_task first to retrieve the late result — never retry blindly (retrying a write causes double imports / duplicate copper).
+- start_auto_route defaults to optimization: 2 (ULTRA_FAST) and keeps existing routing; clearing requires explicit clearFirst: true, and removing conflicting primitives requires explicit existingPrimitiveMode.
+- Ordering (eda_order) is an external action: only call it when the user explicitly asks; it returns the URL by default; open: true opens the page; the legacy fallback (confirm: true) opens the in-EDA order dialog where the user finishes the order — never claim an order was placed.
+- For manual HTTP calls to /mcp send only Bearer + a unique idempotency key, never X-Client-Id / X-Lease-Id; EDA_NOT_CONNECTED means the extension is not connected to the bridge — check the extension panel status first.
+- If the panel shows connected but you see extension-internal errors like undefined.forEach, refresh the browser page / reopen the client; restart the service only when the gateway process itself exited.`;
 
 async function callTool(name, toolArgs, ctx) {
-	switch (name) {
-		case 'eda_api_search': {
-			const results = searchDocs(toolArgs.query, toolArgs.limit || 20);
-			if (!results) {
-				return { query: toolArgs.query, results: [], note: '尚无 API 索引快照：扩展连接后会自动上传当前 EDA 版本的索引。' };
-			}
-			return { query: toolArgs.query, edaVersion: docSnapshot.edaVersion, results };
+	// eda_api({ query }) 由桥接侧 searchDocs 直接应答（§6）：不进任务队列、零 EDA 往返
+	if (name === 'eda_api' && toolArgs.query) {
+		const results = searchDocs(toolArgs.query, toolArgs.limit || 20);
+		if (!results) {
+			return { query: toolArgs.query, results: [], note: 'No API index get_snapshot yet: the extension uploads an index for the current EDA version automatically once connected.' };
 		}
-		case 'eda_task_status': {
+		return { query: toolArgs.query, edaVersion: docSnapshot.edaVersion, results };
+	}
+	switch (name) {
+		case 'eda_task': {
 			const task = tasks.get(toolArgs.taskId);
 			if (!task) {
-				return { taskId: toolArgs.taskId, state: 'unknown', message: '任务不存在或已清理' };
+				return { taskId: toolArgs.taskId, state: 'unknown', message: 'Task not found or already cleaned up' };
 			}
 			return { taskId: task.id, state: task.state, result: task.result || null };
 		}
 		default: {
 			if (!EDA_TOOLS.has(name)) {
-				throw new HttpError(404, 'TOOL_NOT_FOUND', `未知工具：${name}`);
+				throw new HttpError(404, 'TOOL_NOT_FOUND', `Unknown tool: ${name}`);
 			}
 			let task;
 			try {
@@ -1186,18 +1465,18 @@ async function handleRequest(req, res) {
 			ok(res, { handle: meta.id, path: meta.path, bytes: meta.bytes });
 			return;
 		}
-		if (pathname === '/v1/docs/snapshot' && method === 'PUT') {
+		if (pathname === '/v1/docs/get_snapshot' && method === 'PUT') {
 			const body = await jsonBody(req);
 			if (!Array.isArray(body.types)) {
 				throw new HttpError(400, 'BAD_REQUEST', '缺少 types');
 			}
 			saveDocSnapshot({ edaVersion: body.edaVersion, createdAt: now(), types: body.types });
-			log('info', `api snapshot uploaded: ${body.types.length} types (EDA ${body.edaVersion})`);
+			log('info', `api get_snapshot uploaded: ${body.types.length} types (EDA ${body.edaVersion})`);
 			ok(res, { types: body.types.length, edaVersion: body.edaVersion });
 			return;
 		}
-		if (pathname === '/v1/docs/snapshot' && method === 'GET') {
-			ok(res, { snapshot: docSnapshot ? { edaVersion: docSnapshot.edaVersion, createdAt: docSnapshot.createdAt, types: docSnapshot.types.length } : null });
+		if (pathname === '/v1/docs/get_snapshot' && method === 'GET') {
+			ok(res, { get_snapshot: docSnapshot ? { edaVersion: docSnapshot.edaVersion, createdAt: docSnapshot.createdAt, types: docSnapshot.types.length } : null });
 			return;
 		}
 

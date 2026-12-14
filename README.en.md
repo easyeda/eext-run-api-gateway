@@ -5,7 +5,7 @@ English | [中文描述](https://github.com/easyeda/eext-run-api-gateway/blob/ma
 Connect JLCEDA Pro (EasyEDA Pro) to your own AI tool. Chat in Trae, WorkBuddy, Codex, Claude Code,
 Cursor, or Claude Desktop, and let the AI read and edit the current EDA project.
 
-This V2 release is a major change from V1. Its scripts and skill are not compatible with the old
+This V2 release is a major break update from V1. Its scripts and skill are not compatible with the old
 version, so reinstall and reconnect by following the guide below.
 
 **Differences between V2.x and V1.x**:
@@ -74,8 +74,8 @@ Read "<service folder>/AGENT-SETUP.md" and follow its steps to connect Run API G
 **Settings -> Agent -> Let the agent install itself** fills in this prompt automatically.
 
 The agent follows `AGENT-SETUP.md`: copies the service, installs the `easyeda-gateway` skill,
-registers the MCP tools, and starts the service. Ask it to call `eda_context`; if it returns the
-current project, you are done.
+registers the MCP tools, and starts the service. Ask it to call `eda_project get_status`;
+if it returns the current project, you are done.
 
 If the AI cannot edit its own config, it will print the config and steps for you to paste.
 
@@ -118,10 +118,10 @@ both enabled can send the agent down the wrong path. When upgrading:
 | I previously installed easyeda-api / the old extension | Remove or disable the old `easyeda-api` skill so it stops using the 49620-49629 WebSocket bridge |
 | Pairing code always wrong | A code is only needed when `autoPair: false`; it rotates every 10 minutes, use the latest one |
 | AI gets `EDA_NOT_CONNECTED` | The **EDA extension is not connected to the bridge**; the service may be stopped, the panel closed, or the connection dropped. Reopen the bridge from the menu |
-| AI says an API does not exist | Call `eda_context` first; the browser edition lacks system APIs |
+| AI says an API does not exist | Have it call `eda_context` to read the version; semantic-tool failures are handled by `error.code` (`UNSUPPORTED_IN_VERSION` = not available on this version) |
 | Agent cannot connect after moving the installed service folder | Stop and restart the service, then update the `bridge.mjs` path in the agent's MCP config |
 | Does WorkBuddy stdio need the bat first? | No; `--mcp-stdio` starts the background service automatically (`autoPair: true`). HTTP still needs the service running |
-| Saving fails in the browser edition | No `sys_FileSystem`; have the agent use `eda_script` to return base64 and write the file itself |
+| Saving fails in the browser edition | No `sys_FileSystem`; `eda_export` returns base64 directly — just have the agent write the file |
 | Not sure whether the AI supports MCP | Look for "MCP / MCP Servers / Connectors" in its settings |
 
 ---
@@ -187,16 +187,24 @@ The settings page generates ready-to-copy JSON.
 
 | Tool | Purpose |
 |---|---|
-| `eda_context` | Project, document, page, selection, EDA version, client/browser mode, system API capabilities |
-| `eda_api` | Progressive namespace / class / method lookup |
-| `eda_api_search` | Keyword search over the API index |
-| `eda_call` | Call `eda.<class>.<method>(...args)` |
-| `eda_batch` | Several calls in one round trip |
-| `eda_script` | Run an async function body with `eda` injected |
-| `eda_save_file` | Call a file-returning API; pass `path` to write into the workspace, omit it to open the save dialog |
-| `eda_task_status` | Query task state |
+| `eda_context` | Runtime environment: runtime (desktop/browser), EDA version, capabilities, canvas selection (first call of every task) |
+| `eda_project` | Project domain: `get_status` / `list_projects` / `open_project` / `open_page` (returns tabId) / `save_document` / `close_document` |
+| `eda_api` | Query the API docs: `query` keyword search; `className` / `methodName` progressive signatures (before fallback calls) |
+| `eda_library` | Library: `list_libraries` / `search_devices` (lcsc supported) / `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol` (incl. wizard geometry) / `get_source` / `update_source` / `modify_entry` / `render_entry` |
+| `eda_call` | Single low-level call (fallback; confirm the API first) |
+| `eda_batch` | Sequential calls; `commandGroup: true` atomic PCB batching |
+| `eda_script` | Async function body fallback (120s timeout) |
+| `eda_pcb` | PCB: `get_snapshot` / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` / `route_tracks` / `start_auto_route` (ULTRA_FAST) / `add_vias` / `set_designator` (designator text) / `delete_primitives` / `import_changes` (schematic→PCB) |
+| `eda_schematic` | Schematic: `get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator` (rename + designator text) / `delete_primitives` / `import_changes` (PCB→schematic) |
+| `eda_check` | Verification: `get_netlist` / `run_drc` / `get_unrouted` |
+| `eda_export` | File output: `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` presets + `save_file` for any file-returning API |
+| `eda_task` | Query a task state by taskId (retrieve late results after timeouts / lost responses) |
+| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
+| `eda_order` | Ordering: `order_pcb` / `order_smt` / `order_components` / `order_layout` / `order_shell3d`; URL-only by default, never opens or submits automatically |
 
-`eda_call` / `eda_batch` / `eda_save_file` all use `className` for the class parameter.
+Fallback calls (`eda_call` / `eda_batch` / `eda_script`) use `className` and must be confirmed with
+`eda_api` first; the semantic tools (`eda_pcb` etc.) already probe versions and degrade for v3.2
+internally — call them directly and handle failures by `error.code`.
 
 The API index usually needs no manual work: when the runtime starts after opening the bridge, it compares
 the current EDA version with the existing index and rebuilds/uploads it in the background when the versions
@@ -207,9 +215,14 @@ differ (including downgrading the EDA client). An index newer than the current E
 
 Whether to write files and where is decided by the agent based on the user's workspace; prefer the workspace.
 
-- Files produced by editor APIs (Gerber, BOM, pick-and-place, STEP, PDF): use `eda_save_file`.
-  Pass `path` (absolute path including the filename) to write into the workspace; omit it to open the
-  system save dialog.
+- **EDA-produced files go through `eda_export`**: presets `export_bom` / `export_gerber` /
+  `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` (the PCB or schematic
+  interface is picked from the active document); the `save_file` action is the generic fallback for
+  any file-returning API. Desktop: with `path` writes directly (no overwrite; `overwrite: true`
+  deletes first), without `path` opens the save dialog; **the browser edition returns base64
+  directly** and the agent writes the file.
+- BOM / pick-and-place files are UTF-16 LE + TSV (with BOM); parsing them as UTF-8 / comma-separated
+  produces garbage.
 - Agent-generated content (reports, CSV, scripts): write it directly with the agent's own filesystem;
   no MCP call is needed.
 
@@ -222,15 +235,16 @@ The browser edition has no desktop system APIs:
 
 - `eda_context.eda.capabilities.systemApi` is `false`;
 - unavailable calls return `API_UNAVAILABLE_IN_BROWSER`;
-- `eda_save_file` returns `UNSUPPORTED_IN_BROWSER`; to save an EDA-generated file, use
-  `eda_script` to return base64 and write it with the agent's own filesystem.
+- for files, `eda_export` returns base64 directly (over 256KB goes to a blobs file) and the agent
+  writes it with its own filesystem.
 
 ## Security
 
 - The service listens on `127.0.0.1` only; every endpoint except health and pairing needs a Bearer token.
 - No bridge-side approval: anyone holding the token can call every EDA API, including `sys_*`.
 - Enable write confirmations in your AI client and back up important projects.
-- `eda_save_file` can write to any absolute path chosen by the agent; verify the workspace path.
+- `eda_export` (including the `save_file` action) can write to any absolute path chosen by the agent;
+  verify the workspace path.
 - Browser cross-origin: public cloud accepts official JLCEDA / EasyEDA domains; local / intranet
   private deployments are allowed automatically; a public custom-domain private deployment needs the
   pairing code the first time.
@@ -239,10 +253,11 @@ The browser edition has no desktop system APIs:
 
 ```shell
 npm install
-npm run build     # bump patch, output build/dist/run-api-gateway_v<version>.eext
+npm run build     # package with the formal version from extension.json, no version changes
+npm run build:dev # temporary version <version>-<MMDDHHmm>, restored after the build
 npm run debug     # dev push, does not bump the version
 npm run lint
-npm run index:generate   # rebuild the bundled API index (runtime index updates by EDA version)
+npm run index:generate   # rebuild the bundled API index (needs a running client; --cli for panel-less mode)
 ```
 
 | Path | Contents |
@@ -250,7 +265,9 @@ npm run index:generate   # rebuild the bundled API index (runtime index updates 
 | `src/index.ts` | Extension entry: background runtime, menu, status/settings windows |
 | `src/core/runtime.ts` | Background runtime: connection, heartbeat, task poll, execution |
 | `src/core/control.ts` | Settings control: pairing, status, MCP config, logs, diagnostics |
-| `src/core/executor.ts` | Task execution and result normalization |
+| `src/core/executor.ts` | Task execution, result normalization, semantic-tool routing |
+| `src/core/tool-kit.ts` | Semantic-tool shared layer: result wrapping, runtime probing, validation, polling |
+| `src/core/project.ts` etc | Semantic tools: project / library / pcb / schematic / check / export / view / order |
 | `iframe/src/` | Settings panel source (no framework) |
 | `bridge/bridge.mjs` | Local bridge service (single file, zero dependencies) |
 | `bridge/AGENT-SETUP.md` | Agent self-setup guide |

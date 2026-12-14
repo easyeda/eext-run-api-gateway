@@ -2,17 +2,18 @@
 name: easyeda-gateway
 description: >-
   通过 Run API Gateway 的 MCP 服务操作嘉立创EDA专业版（EasyEDA Pro），读取和修改当前工程，
-  查询 EDA API 文档，保存或导出文件。
-  每次任务必须先读 eda_context 的版本，并用 eda_api 查询当前版本的
-  API 与枚举，禁止照搬示例；v3.2.x 与 v4.1.x 可用 API 差异很大。
+  保存或导出文件。14 个工具：eda_project / eda_library / eda_pcb / eda_schematic / eda_check /
+  eda_export / eda_view / eda_order 等**语义工具内部已做版本探测与 v3.2 降级**，直接调用即可；
+  只有兜底的 eda_call / eda_batch / eda_script 才要求先查 API。
   必须把 Run API Gateway 注册为客户端常驻 MCP 服务，让 eda_* 成为可直接调用的原生工具，
   不要每次任务临时唤起。
-  用于用户说「打开嘉立创EDA」「连接立创EDA」「打开EasyEDA」「桥接EDA」，或要求操作 EasyEDA / 嘉立创EDA 的原理图、PCB、封装、工程时。
+  用于用户说「打开嘉立创EDA」「连接立创EDA」「打开EasyEDA」「桥接EDA」，或要求操作
+  EasyEDA / 嘉立创EDA 的原理图、PCB、封装、工程时。
 ---
 
 # Run API Gateway
 
-> **开工前先读 1.1：API 与 EDA 版本强相关，禁止照搬示例。**
+> **开工前先读 1.1：API 与 EDA 版本强相关。语义工具内部处理了版本差异，不要绕过它们手动拼底层 API。**
 
 用 MCP 操作嘉立创EDA专业版。先确保 `eda_*` 工具已注册，再按「标准工作循环」执行。
 
@@ -20,7 +21,7 @@ description: >-
 
 用户说「打开嘉立创EDA」「连接立创EDA」「打开EasyEDA」「桥接EDA」，或要求操作 EasyEDA / 嘉立创EDA 的原理图、PCB、封装、工程时：
 
-1. 调用 `eda_context`，确认工程、文档和连接状态。
+1. 调用 `eda_context`，确认 runtime（desktop / browser）、EDA 版本和连接状态。
 2. 如果返回 `EDA_NOT_CONNECTED`（EDA 扩展未连到桥接服务）或连接失败：
    - 先确认 `eda_*` 已注册为 MCP 工具；
    - **先看扩展状态面板**：显示「已连接」时不要刷新页面、重启网关或让用户重连，
@@ -35,19 +36,27 @@ description: >-
 
 `eda_*` 是 MCP 工具，不是本机命令，也不是临时函数。必须写入客户端持久的 `mcpServers`：
 
-`eda_context`、`eda_api`、`eda_api_search`、`eda_call`、`eda_batch`、`eda_script`、
-`eda_save_file`、`eda_task_status`
+`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_batch`、`eda_script`、
+`eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`
 
-### 工具速查
+### 工具速查（14 个）
 
 | 工具 | 用途 |
 |---|---|
-| `eda_context` | 工程、文档、图页、选中对象、EDA 版本、runtime（desktop/browser）、能力 |
-| `eda_api` | 渐进查询命名空间 / 类 / 方法 |
-| `eda_api_search` | 按关键字检索 API 索引 |
-| `eda_call` / `eda_batch` / `eda_script` | 单次调用 / 批量调用 / 执行异步函数体 |
-| `eda_save_file` | 调用返回文件的接口；传 `path` 直接落盘，不传弹保存对话框 |
-| `eda_task_status` | 查询任务状态 |
+| `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
+| `eda_project` | 工程域：get_status 当前工程 / 文档 / 图页 / Board；list_projects / open_project / open_page（返回 tabId）/ save_document / close_document |
+| `eda_api` | 查 API 文档：`query` 关键字检索（桥接侧直答）；className / methodName 渐进查签名（只有兜底调用前需要） |
+| `eda_library` | 库：list_libraries / search_devices（scope: system/personal/all-user/library/project，system 支持 lcsc）/ search_footprints / search_models3d / bind_footprint / bind_model3d / copy_entry / create_device / create_footprint / create_symbol（骨架 + 向导或文档源码几何）/ get_source / update_source / modify_entry / render_entry（**不含放置**） |
+| `eda_call` | 单次底层调用（兜底，先查 API） |
+| `eda_batch` | 顺序多次调用（兜底）；`commandGroup: true` PCB 原子批量（v4.1.93+） |
+| `eda_script` | 异步函数体兜底（120s 超时；File/Blob 返回摘要，内容转 base64） |
+| `eda_pcb` | PCB：get_snapshot / set_outline / add_pour / add_fill / get_stackup / set_layers / place_component（放置库器件）/ move_components / route_tracks / start_auto_route（ULTRA_FAST）/ add_vias / set_designator（位号文字位置旋转）/ delete_primitives / import_changes（原理图→PCB） |
+| `eda_schematic` | 原理图：get_snapshot（含引脚）/ place_component（放置库器件）/ move_components / add_wires / add_net_label（v4+）/ add_net_flag / set_page_size / set_designator（改名 + 位号文字位置旋转）/ delete_primitives / import_changes（PCB→原理图） |
+| `eda_check` | 验证（只读）：get_netlist / run_drc（schematic / pcb）/ get_unrouted |
+| `eda_export` | 文件落盘：export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist 预设 + save_file 任意接口兜底 |
+| `eda_task` | 按 taskId 查任务状态；响应丢失 / TASK_TIMEOUT 后取回迟到结果 |
+| `eda_view` | take_screenshot（2D）/ take_screenshot_3d（3D 预览，v4.1.112+）/ zoom_* |
+| `eda_order` | 下单：order_pcb / order_smt / order_components / order_layout / order_shell3d；默认只回 URL，不自动打开不自动提交 |
 
 服务目录：`<把这里改成你所在 Agent 工具的默认 MCP / 服务目录>`
 
@@ -73,7 +82,7 @@ Header:     Authorization: Bearer <token>
   （macOS / Linux：`~/.config/easyeda-gateway/endpoint.json`）。
 - 令牌是 `tokens.json` 的 `agent` 字段。
 - 写入配置后重载 / 重启客户端，确认工具列表出现 `eda_context` 等工具。
-- 客户端支持工具白名单 / 自动批准时，把 `eda_*` 加入。
+- 客户端支持工具白名单 / 自动批准时，把 `eda_*` 加入；**eda_order 是外部动作，务必让它走你客户端的写确认**。
 - 客户端不能持久保存 MCP 配置：告诉用户如何添加，不要每次任务临时拼调用。
 
 **兜底：手动 HTTP 调用（非首选）**
@@ -85,23 +94,10 @@ Header:     Authorization: Bearer <token>
    - `Authorization: Bearer <agent token>`
    - `Content-Type: application/json`
    - `Accept: application/json, text/event-stream`
-   **不要带 `X-Client-Id` / `X-Lease-Id`**（见 4.2）。
+   **不要带 `X-Client-Id` / `X-Lease-Id`**（见 4.1）。
 3. 长 JSON 写入临时文件（如 `tmp/mcp-call.json`），用 `curl --data @tmp/mcp-call.json`
    避免 shell 转义；每次 `tools/call` 的 `_meta.idempotencyKey` 用唯一值。
 4. 遇到 `EDA_NOT_CONNECTED` 先核对扩展面板状态，不要急着让用户刷新页面或重启网关（见 4.2）。
-
-```bash
-# 请求体示例：tmp/mcp-call.json
-# {"jsonrpc":"2.0","id":1,"method":"tools/call",
-#  "params":{"name":"eda_context","arguments":{},
-#            "_meta":{"idempotencyKey":"call-1720000000"}}}
-
-curl -s "http://127.0.0.1:<port>/mcp" \
-  -H "Authorization: Bearer <agent token>" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  --data @tmp/mcp-call.json
-```
 
 **连接条件**
 
@@ -109,273 +105,230 @@ curl -s "http://127.0.0.1:<port>/mcp" \
 - 只有你无法启动时（找不到 node、没有空闲端口、没有进程/写目录权限），才让用户运行
   `<服务目录>/start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`），并保持窗口打开。
 
-### 1.1 版本与 API 索引（开工前必读）
+### 1.1 版本与 API 索引
 
-不同 EDA 版本可用 API 差别很大：v3.2.x 没有 `sch_Source*` / `waitFor*` 等 v4.1 API；
-Source API 是版本能力，v4.1+ 浏览器同样可用。先看下表，再按门禁查询。
+不同 EDA 版本可用 API 差别很大。**语义工具内部按本表探测与降级**；只有手写 `eda_script` 兜底时才需要你自己按表判断。
 
 开工顺序：
 
 1. `eda_context` 读 `eda.version`、`runtime`、`privateEdition`。
-2. `eda_api` 确认类和方法真实存在；报错就是该版本没有，按表降级。
-3. `eda_api_search` 的 `edaVersion` 与运行时不一致时，以 `eda_api` 的实时结果为准。
+2. 直接用语义工具；失败按 `error.code` 处理（见 3.1）。
+3. 只有兜底调用（eda_call / eda_batch / eda_script）前，才用 `eda_api({ className, methodName })` 确认签名与枚举。
 
 **版本可用性速查**
 
 | 能力 / API | v3.2.x | v4.1.x | v3.2 替代 |
 |---|---|---|---|
-| `dmt_*` 工程 / 文档 / 图页（`getCurrentProjectInfo`、`getAllSchematicPagesInfo`、`openDocument`、`getAllProjectsUuid`、`getAllTeamsInfo`） | ✅ | ✅ | — |
-| `sch_Primitive*` 画布（含 `getAllPinsByPrimitiveId`） | ✅ | ✅ | v3.2 首选；v4.1 优先 Source |
-| `pcb_Primitive*` 画布 | ✅ | ✅ | — |
-| `lib_*` / `LIB_Symbol` 系统库 | ✅ | ✅ | — |
+| `dmt_*` 工程 / 文档 / 图页 / Board | ✅ | ✅ | — |
+| `sch_Primitive*` / `pcb_Primitive*` 画布（含 `getAllPinsByPrimitiveId`） | ✅ | ✅ | — |
+| `sch_PrimitiveAttribute` / `pcb_PrimitiveAttribute`（位号文字 x/y/rotation，beta） | ⚠️ 现场查 | ✅ 4.1.128 实测 | 位号值改名 ✅；文字位置可能不可用 |
+| `lib_Device.search` / `getByLcscIds` | ✅ | ✅ | — |
+| `lib_Device.batchSearchDevices` | ❌ | 4.1.103+ | `lib_Device.search(key, libraryUuid)` |
+| `lib_Device/Footprint/Symbol.create` / `copy` / `modify`（beta） | ⚠️ 现场查 | ✅ 4.1.128 实测 | 探测失败返回 UNSUPPORTED_IN_VERSION |
+| `generateFootprintByWizard` / `generateSymbolByWizard` | ❌ | 4.1.109+ | `get_source` + `update_source` 改写文档源码 |
+| `getDocumentSource` / `updateDocumentSource` / `getRenderImage`（beta） | ⚠️ 现场查 | ✅ 4.1.128 实测 | render 不可用时 place + 截图 |
 | `sch_Netlist.getNetlist` | ✅ | ✅ | 枚举值仍要现场查 |
-| `SCH_ManufactureData.getNetlistFile` | ⚠️ | ✅ | v3.2 先 `eda_api` 确认 |
-| `pcb_Document.importChanges` / 命令组 | ✅ | ✅ | — |
-| `dmt_EditorControl.openDocument` / `activateDocument` | ✅ | ✅ | — |
-| `dmt_Project.waitForReady` | ❌ | v4.1.79+ | 轮询工程树 / `eda_context` |
-| `dmt_EditorControl.waitForDocumentReady` | ❌ | v4.1.79+ | `eda_context` 确认 |
-| `sch_Source*`（Component / Wire / Pin） | ❌ | v4.1.83+ | `sch_Primitive*` |
-| `SCH_SourcePin.getGeometry` | ❌ | v4.1.91+ | `getAllPinsByPrimitiveId` |
-| `sch_SourceDocument.waitForPersistReady` | ❌ | v4.1.106+ | 直接读结果 |
-| `sch_Document.waitForAllDocsConsistent` | ❌ | v4.1.118+ | 读 DRC / 网表重试 |
-| `pcb_Document.beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup` | ❌ | v4.1.93+ | v3.2 直接 `pcb_Primitive*` 批量创建 |
-| `pcb_Document.startAutoRouting` / `getAutoJobStatus` | ⚠️ | ✅ | v3.2 先 `eda_api` 确认 |
+| `sch_Drc.check` | ✅ | ✅ | — |
+| `pcb_Drc.checkDetailed` | ❌ | 4.1.93+ | 回退 `pcb_Drc.check`（工具自动做） |
+| `pcb_Layer.getStackup` | ❌ | 4.1.93+ | 无（工具返回 UNSUPPORTED_IN_VERSION） |
+| `pcb_Document.importChanges` | ✅ | ✅ | — |
+| `pcb_Document.beginCommandGroup` 等（命令组） | ❌ | 4.1.93+ | 顺序执行 + `partial: true`（工具自动做） |
+| `pcb_Document.startAutoRouting` / `getAutoJobStatus` / `cancelAutoJob` / `clearRouting` / `getRatlines` | ⚠️ 现场查 | ✅ 4.1.128 实测 | v3.2 手工走线 |
+| `sch_Document.waitForAllDocsConsistent` | ❌ | 4.1.118+ | 读 DRC / 网表重试（工具自动做） |
+| `sch_SourcePrimitiveComponent` 等 Source 系列 | ❌ | 4.1.83+ | `sch_Primitive*` 画布（place_component 自动降级） |
+| `dmt_Project.waitForReady` / `dmt_EditorControl.waitForDocumentReady` | ❌ | 4.1.79+ | 轮询 / `eda_context` 确认（工具自动做） |
+| `sch_SourceDocument.waitForPersistReady` | ❌ | 4.1.106+ | 跳过等待（eda_project close 自动处理） |
+| `sch_PrimitiveAttribute.createNetLabel`（add_net_label 动作） | ❌ | v4+ | `add_net_flag`（Power / Ground） |
+| `sch_ManufactureData.getNetlistFile` | ⚠️ 现场查 | ✅ 4.1.128 实测 | `sch_Netlist.getNetlist` |
+| 下单 URL 五接口（`getPcbOrderUrl` 等） | ❌ | 4.1.115+ | `place*Order`（EDA 内弹窗，需 `confirm: true`） |
+| `sch_ManufactureData.getComponentsOrderUrl` / `getSmtComponentsOrderUrl` | ⚠️ 现场查 | ✅ 4.1.128 实测 | 走 PCB 侧 |
+| `dmt_EditorControl.getCurrentRenderedAreaImage` / `zoom*`（beta） | ⚠️ 现场查 | ✅ 4.1.128 实测 | 截图不可用时靠返回值判断 |
 
-✅ = v3.2 基线 API（类存在，具体方法仍要 `eda_api` 确认）；❌ = v3.2 没有；
-⚠️ = 不要假设，必须现场查。
+✅ = 基线可用（具体方法仍以运行时探测为准）；❌ = 没有；⚠️ = 不要假设，现场查。
 
-**硬性门禁（跳过即禁止继续）**
+### 1.2 硬性门禁（只约束兜底调用）
 
-第一次 `eda_call` / `eda_batch` / `eda_script` 前必须完成：
+**语义工具（eda_project / eda_library / eda_pcb / eda_schematic / eda_check / eda_export / eda_view / eda_order）不需要先查 API**：内部已做版本探测、参数校验与 v3.2 降级。
+禁止「语义工具已有动作却先拼底层 API 手动实现」。
+
+第一次使用 `eda_call` / `eda_batch` / `eda_script` 前必须完成：
 
 - [ ] `eda_context` 读取 `eda.version`
-- [ ] 每个用到的类都调用 `eda_api` 且返回成功
-- [ ] 每个用到的方法都调用 `eda_api`，确认参数、是否异步、返回值
-- [ ] 每个枚举参数都用 `eda_api` 查成员，禁止凭记忆写数字或字符串
+- [ ] 每个用到的类调用 `eda_api({ className })` 且返回成功
+- [ ] 每个用到的方法调用 `eda_api({ className, methodName })`，确认参数、是否异步、返回值
+- [ ] 每个枚举参数用 `eda_api` 查成员，禁止凭记忆写数字或字符串
 - [ ] 确认没有在 v3.2 上调用 Source / wait 系列
 
 没查就调用属于违规，必须先停下来查。
 
 ## 2. 标准工作循环
 
-1. `eda_context`，确认工程和当前文档。
-2. 需要操作画布 / 文档层 API 时，先用**图页 UUID** 调 `dmt_EditorControl.openDocument(...)`；
-   v4.1.x 再 `waitForDocumentReady(tabId)`，v3.2 直接用 `eda_context` 确认当前文档。
-3. 按 1.1 完成门禁（查类、方法、枚举）后再调用。
-4. 执行：单次用 `eda_call`，多次用 `eda_batch`，结构化调用无法完成时用 `eda_script`。
-5. 使用下面「等待屏障」中对应的一项，不要用固定 sleep；v3.2 没有等待屏障，读结果后按需重试。
-6. 读取结果、DRC 或网表验证；不要只看 `ok:true`。
-7. 保存文档并导出文件到用户工作区。
+1. `eda_context`：确认 runtime 与版本。
+2. `eda_project status`：当前工程 / 文档 / Board；需要时 `eda_project open_page` 打开目标图页（返回 tabId）。
+3. 语义工具执行：布局走线 `eda_pcb`、原理图编辑 `eda_schematic`、库与绑定 `eda_library`。
+4. `eda_check` 验证：改连接跑 `get_netlist`，布局走线跑 `run_drc`，完成度跑 `get_unrouted`。
+5. `eda_view` 截图目检（可选）。
+6. `eda_export` 交付文件到用户工作区。
+7. `eda_order` 下单（仅用户明确要求；默认只回 URL）。
 
 ## 3. API 用法与规范
 
-### 3.1 查询 API 与枚举（开工门禁）
+### 3.1 语义工具优先与错误码
 
-门禁见 1.1。查询方式：
-
-- **查类型总览**：`eda_api({})` 或 `eda_api({ namespace })`
-- **查类方法列表**：`eda_api({ className })`
-- **查参数、返回值、是否异步、示例**：`eda_api({ className, methodName })`
-- **查枚举成员**：`eda_api({ className: 'EPCB_LayerId' })`，读 `values` / `writeAs`；参数用成员，不写数字
-- **查当前版本是否存在**：`eda_api` 返回 `error` / `hint` 即没有，按 1.1 表降级，不要重复调用
-- **批量 / 脚本**：`eda_batch` / `eda_script` 内每一步同样先查，不能因为批量跳过
-
-**调用参数**：`eda_call` / `eda_batch` / `eda_save_file` 都用 `className`（不是 `class`）。
-
-`eda_call`：
-
-```json
-{ "className": "dmt_Team", "method": "getAllTeamsInfo", "args": [], "intent": "获取团队列表" }
-```
-
-`eda_batch`：
-
-```json
-{ "calls": [{ "className": "dmt_Team", "method": "getAllTeamsInfo", "args": [] }], "intent": "获取团队列表" }
-```
+- 语义工具失败按 `error.code` 处理：
+  - `DOC_NOT_ACTIVE` → 先 `eda_project open_page` 打开并激活目标文档
+  - `DOC_TYPE_MISMATCH` → 切到正确文档类型（如 gerber 需要 PCB）
+  - `UNSUPPORTED_IN_VERSION` → 该版本没有该能力；按 1.1 版本表换替代路径，不要重复调用
+  - `DESIGNATOR_NOT_FOUND` / `PAGE_NOT_FOUND` → 用 get_snapshot / status 返回的列表核对
+- 不要降级去拼底层 API 手动实现语义工具已有的动作；`eda_script` 只做 3.9 边界表之外的兜底。
+- `ok:true` 只代表执行成功，不代表结果正确：写线后必须 `eda_check get_netlist`，布局后 `eda_check run_drc`。
 
 ### 3.2 工程与文档
 
-**打开文档**：传图页 UUID，不是文档 UUID。
-
-- 原理图图页：`dmt_Schematic.getAllSchematicPagesInfo()[].uuid`
-- PCB：`dmt_Pcb.getAllPcbsInfo()[].uuid`
-- 不要传 `dmt_SelectControl.getCurrentDocumentInfo().uuid`，可能打不开
-- `openDocument` 返回 tab id；`activateDocument` 传 tab id
-- 跨原理图 / PCB 操作前，先激活目标文档
-
-**查找工程**：先取团队，再取工程 UUID。
-
-1. `dmt_Team.getAllTeamsInfo()` → `team.uuid`
-2. `dmt_Project.getAllProjectsUuid(team.uuid)`
-3. `getProjectInfo(uuid)` 按名称匹配
-
-`getAllProjectsUuid()` 无参拿不到数据；`team.uuid` 是团队路径，不是 `getCurrentProjectInfo().teamUuid` 的哈希。
-
-**等待屏障**：全部 v4.1+，v3.2 没有。
-
-| 接口 | 版本 | 等待什么 | 何时用 |
-|---|---|---|---|
-| `sch_SourceDocument.waitForPersistReady({ projectId, timeoutMs })` | v4.1.106+ | Source 数据落盘 | Source 写入后、读磁盘文件、关闭工程前 |
-| `sch_Document.waitForAllDocsConsistent()` | v4.1.118+ | 画布 / 拓扑重建 | DRC、网表、区域查询、截图前 |
-| `dmt_Project.waitForReady()` | v4.1.79+ | 工程树 | 创建 / 打开工程后读工程树 |
-| `dmt_EditorControl.waitForDocumentReady(tabId)` | v4.1.79+ | 文档打开完成 | `openDocument()` 后操作该文档 |
-
-- **落盘等待**：`waitForPersistReady` 可传 `docIds`；`timeoutMs` 默认 30000、上限 120000；云端工程返回 `{ notApplicable: true }` 视为成功
-- **画布等待**：`waitForAllDocsConsistent` 只在原理图编辑器激活时可用；PCB 激活时返回 `ok:false, timeout:false`，是“不可用”不是超时
-- **非阻塞查看**：`getPersistState({ projectId })`，`pendingDocs` 为空且 `pendingManifest=false` 表示空闲
-- **浏览器超时**：`waitForDocumentReady` 超时后改用 `eda_context` 确认当前文档，不要连续重试或重启网关
-- **v3.2 降级**：没有等待屏障，直接读结果 / DRC / 网表验证
+- 查工程、开图页统一用 `eda_project`（`list` / `open` / `open_page`）；当前状态用 `eda_project status`。
+- 底层原理（手写 `eda_script` 时仍适用）：
+  - `openDocument` 传**图页 UUID**，不是文档 UUID；返回 tabId，`activateDocument` 传 tabId
+  - 查工程：`dmt_Team.getAllTeamsInfo()` → 每个 `team.uuid` 调 `getAllProjectsUuid(team.uuid)` → `getProjectInfo(uuid)`；
+    `getAllProjectsUuid()` 无参拿不到数据，`team.uuid` 是团队路径不是哈希
+  - 等待屏障（v4.1+）：`waitForDocumentReady(tabId)` 开文档后、`waitForReady()` 工程树变更后、
+    `waitForPersistReady` 读盘 / 关工程前（云端返回 `notApplicable` 视为成功）、
+    `waitForAllDocsConsistent` 原理图 DRC / 网表 / 截图前（仅原理图激活时可用；PCB 激活时返回 ok:false 不是超时）
+  - v3.2 没有等待屏障：直接读结果，滞后就重试一次
+- 浏览器 `waitForDocumentReady` 超时后用 `eda_context` 确认，不要连续重试或重启网关。
 
 ### 3.3 原理图
 
-**批量修改**：优先 Source API（v4.1.83+，与 runtime 无关；v4.1+ 浏览器可用；v3.2 用画布）。
+**操作类**：优先 `eda_schematic`（place_component / move / wire / add_net_label / add_net_flag / set_page_size / set_designator / delete / import_changes）；新建库条目用 `eda_library create_device / create_footprint / create_symbol`。以下规则在语义工具内部已应用，手写 `eda_script` 兜底时必须自己遵守：
 
-- 写入：`sch_SourcePrimitiveComponent.add/update/remove`、`sch_SourcePrimitiveWire.add`
-- 读引脚：`SCH_SourcePin.getGeometry`（v4.1.91+）
-- 不依赖打开页面；每次显式传 `projectId` / `schematicName` / `pageName`
-- v3.2 私有化浏览器实测 Source 会 `TASK_TIMEOUT` 并导致 `EDA_NOT_CONNECTED`；改用 `getAllPinsByPrimitiveId`，一次只读一个器件
-
-**放置器件**：先查系统库和符号几何。
-
-- 系统库：`lib_LibrariesList.getSystemLibraryUuid()`
-- 查找：`lib_Device.search()` / `getByLcscIds()`，用返回的 `libraryUuid` / `name`
-- 符号：`LIB_Symbol.getGeometry`；`x` / `y` 是锚点，不是体中心
-- 放置后校验引脚：v4.1 用 `getGeometry`，v3.2 用 `getAllPinsByPrimitiveId`
-- 不要硬编码 `libraryUuid` / 器件名；半离线模式系统库查询会用在线数据
-
-**连线**：端点来自引脚几何，避免串网。
-
-- 线段只能水平或垂直；只有引脚是端点才连接；交叉不算连接；T 接先拆线
-- 不同网络的导线端点不能重合，端点相碰会合并网络（实测 VCC_5V 与 USB1_VBUS 短接）
-- 写线后必须读网表逐引脚核对：`sch_Netlist.getNetlist('Protel2')` 或 `sch_ManufactureData.getNetlistFile(...)`；`ok:true` 只代表写入成功，不代表连接正确
-
-**刷新时序**：Source、网表、DRC 异步刷新，约 1 秒后再读；批量写入后统一等待一次，不要把旧快照当失败。
+- **连线**：线段只能水平 / 垂直；只有引脚是端点才连接；交叉不算连接；不同网络端点重合会串网
+  （实测 VCC_5V 与 USB1_VBUS 短接）。写线后 `eda_check get_netlist` 逐引脚核对。
+- **引脚几何**：v4.1.91+ `SCH_SourcePin.getGeometry`；更早用 `sch_PrimitiveComponent.getAllPinsByPrimitiveId(id)`。
+- **放置器件**：`eda_schematic place_component`（v4.1.83+ 走 Source add，更早自动降级画布 create）；
+  不要硬编码 `libraryUuid` / 器件名，先用 `eda_library search`。
+- **位号**：改名用 `set_designator` 的 `to`（整批唯一性校验）；**位号文字**的位置 / 旋转用同动作的
+  `x / y / rotation`（底层是 Designator 属性图元，`sch_PrimitiveAttribute.modify`，beta）。
+  改完值用 `eda_pcb import_changes` 同步 PCB。
+- **刷新时序**：Source、网表、DRC 异步刷新，约 1 秒后再读；批量写入后统一等待一次。
 
 ### 3.4 PCB
 
-**导入变更**：先确认器件有封装。
+**操作类**：优先 `eda_pcb`。语义工具内部已应用以下规则，手写 `eda_script` 时自行遵守：
 
-- 原理图和 PCB 关联到同一 Board；打开 PCB 并等待就绪（v4.1+ `waitForDocumentReady`；v3.2 用 `eda_context` 确认）后，`pcb_Document.importChanges(undefined, true)`
-- 无 Footprint 时导入可能失败或无变化
-- 批量绑定：`lib_Device.getByLcscIds()` + `sch_SourcePrimitiveComponent.replace({ primitiveId, libraryUuid, name, projectId, schematicName, pageName })`；参数不全会失败
-- 绑定后 v4.1+ 等 `waitForAllDocsConsistent`，v3.2 直接读状态后重试
-
-**绘制**：统一用 `pcb_Primitive*`；批量快速创建用 commandGroup（v4.1.93+ beta）。
-
-- 批量创建：`beginCommandGroup(name)` → 连续 `pcb_Primitive*` 写入 → `commitCommandGroup(groupId)`；失败用 `rollbackCommandGroup(groupId)` 整组撤销
-- 命令组减少画布刷新，适合一次创建多个器件 / 走线；同一时间只允许一个打开的命令组
-- v3.2 没有 commandGroup，直接逐次调用 `pcb_Primitive*`
-- 修改前先 `getAll` 读取当前状态，不要假设空板
-
-**板框坐标**：矩形用左上角，Y 向上为正。
-
-- `pcb_MathPolygon.createPolygon(['R', x, y, w, h, 0, 0])` 的 `(x, y)` 是左上角，下边是 `y - h`
-- 例：`['R', 2000, 1000, 2165.3543, 1377.9528, 0, 0]` 的真实范围是 `x=2000..4165.3543`、`y=-377.9528..1000`
-- 判断器件是否在板框内，从板框源数组读真实范围，不要硬编码边界
-- `startAutoLayout()` 把器件放在 Y 负值区域正常，不要因为负坐标平移居中
-
-**自动布局 / 布线**：异步作业，轮询 job。
-
-- `startAutoLayout()` / `startAutoRouting()` 立即返回 jobId；用 `getAutoJobStatus(jobId)` 轮询，`getAutoJobLog(jobId)` 看日志
-- jobId 形如 `autoroute-N` / `fe-auto-xxxxx`
-- 进度停在 3% 不一定卡死；迭代式 30 轮约 8–10 分钟，观察日志收敛
-
-**极速布线**：优先 `optimization: 2`，重布前清旧线。
-
-- 无参 `startAutoRouting()` 是迭代式，慢且可能 `partial: true`
-- `startAutoRouting({ optimization: 2, existingPrimitiveMode: 'remove', engineConfig: {...} })` 通常秒级完成
-- 重布前用 `pcb_Document.clearRouting('all')`；改布局必须重布
-
-**engineConfig 约束**：
-
-- `layers` 必须是数组，每项带数字 `id`（2 层板示例：`[{ id: 1, dir: 'V' }, { id: 2, dir: 'H' }]`）
-- `rules` 单位 mil（如 width 10、clearance 6、via `{ d: 24, h: 12 }`），先从 `pcb_Drc.getCurrentRuleConfiguration()` 读
-- `classes` 配网络线宽优先级；`pairClasses` + `extraPairs` 配差分对
-- `pours` 自动生成 GND 覆铜边框（比板框外扩 20mil），无需手工 `pcb_PrimitivePour.create`
-
-**覆铜与 DRC**：改布局 / 清线后先重建覆铜再 DRC。
-
-- 顺序：`rebuildAllCopperRegions()` → `pcb_Drc.checkDetailed({ includeGroups: true })`
-- 漏掉重建会出现大量假违规（实测 140 项，重建后只剩 2 项真实间距告警）
+- **导入变更**：`import_changes` 自动建 Board（`dmt_Board.createBoard`，参数是原理图**实体** UUID 不是图页 UUID）、
+  自动激活目标 PCB、回读位号 / 网表。器件必须有封装才能导入。
+- **板框坐标**：矩形 `(x, y)` 是**左上角**，Y 向上，下边是 `y - height`；从板框源数组读真实范围，不要硬编码边界。
+- **覆铜**：`add_pour` 动态铜 / `add_fill` 静态铜，显式点集；工具内部自动 `rebuildAllCopperRegions()`。
+  手工 move_components / delete_primitives 之后跑 DRC 前必须重建覆铜，否则上百项假违规（实测 140 项）。
+- **布线**：`route` 显式坐标（底层 `pcb_PrimitiveLine`，直线 / 圆弧均为导线）；
+  `start_auto_route` 默认 `optimization: 2`（ULTRA_FAST）且**保留既有布线**——清线必须显式 `clearFirst: true`，
+  移除冲突图元必须显式 `existingPrimitiveMode`；超时会主动 `cancelAutoJob`。
+  `engineConfig`：`layers` 是带数字 id 的数组（`[{ id: 1, dir: 'V' }]`）、`rules` 单位 mil
+  （先读 `pcb_Drc.getCurrentRuleConfiguration()`）、`pours` 会自动生成 GND 覆铜边框（外扩 20mil，别再手铺）。
+- **位号文字**：`set_designator` 的 x / y / rotation（底层 `pcb_PrimitiveAttribute.modify`，beta）；
+  位号值不要在 PCB 单独改。
+- **修改前先 get_snapshot** 读当前状态，不要假设空板。
 
 ### 3.5 坐标与单位
 
-原理图和 PCB 的单位不同，混用会放错位置。
+原理图和 PCB 单位不同，混用会放错位置（语义工具与本章一致）：
 
 - 原理图：单位 10mil，原点在图页左下，Y 向上，A4 为 1170×825
-- PCB：单位 mil；`layerId` 1 是顶层，11 是板框；角度按 API 逆时针为正
+- PCB：单位 mil；`layerId` 1 是顶层，11 是板框；旋转逆时针为正
+- 库几何（wizard 向导）：毫米
 
 ### 3.6 文件与导出
 
-**写入方式**：EDA 生成的文件用 `eda_save_file`；Agent 自己生成的内容直接用自己的文件系统写，不走 MCP。
+**EDA 产出的文件统一 `eda_export`**：预设 `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist`
+按当前激活文档自动选接口；`save_file` 兜底任意返回文件的接口。桌面版传 `path` 直写（不覆盖，
+`overwrite: true` 先删），不传弹保存对话框；**浏览器版直接返回 base64**（超 256KB 走 blobs 文件），用你自己的文件系统写盘。
+Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 MCP。
 
-- `eda_save_file`：传 `path` 直接写入；不传弹系统保存对话框
-- `saveFileToFileSystem` 不覆盖，已存在先 `deleteFileInFileSystem`
-- Blob / File 用 `eda_save_file` + `path` 直接落盘
+- BOM / 坐标文件是 **UTF-16 LE + TSV（带 BOM）**，按 UTF-8 / 逗号解析会乱码
+- Gerber 默认一键 zip（mm、4:5、板内实际使用层 + 钻孔层）
+- 大结果（>256KB）返回 `{ __largeResult: true, path, bytes, preview }`，直接读该文件
 
-**浏览器版**：不能写本地文件系统。
-
-- 判断：`runtime === "browser"`（等价 `isClient=false`），`capabilities.systemApi=false / saveFile=false`
-- 不要调用 `sys_FileSystem.saveFile` / `saveFileToFileSystem`；需要 EDA 产出的文件时用
-  `eda_script` 返回 base64，再自己写盘
-- `eda_script` 直接返回 File 只给 `{ __blob: true, name, size, type }` 摘要；在脚本内转 base64 再返回：
-  ```text
-  const f = await eda.pcb_ManufactureData.getGerberFile('Board_Gerber');
-  const bytes = new Uint8Array(await f.arrayBuffer());
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return { name: f.name, size: f.size, b64: btoa(bin) };
-  ```
-
-**大结果**：超过 256KB 时工具返回 `{ __largeResult: true, path, bytes, preview }`；完整 JSON 已写入 `path`，直接用文件系统读取，不再分页。
-
-**CSV / BOM**：不是普通 UTF-8。
-
-- `getBomFile(name, 'csv')`、`getPickAndPlaceFile(name, 'csv', 'mm')` 返回 **UTF-16 LE + TSV（带 BOM）**；按 UTF-8 或逗号解析会乱码
-- 用上面的 base64 方案落盘；`getGerberFile` 默认按一键导出返回 zip（mm、4:5、板内实际使用层 + 钻孔层），zip 里的 `Drill_PTH_Through_Via.DRL` 可确认钻孔层
+**浏览器版**：`runtime === "browser"`，`capabilities.systemApi=false`。`eda_export` / `eda_view` 会自动返回 base64；
+不要再调用 `sys_FileSystem`，也不要用 `eda_script` 手工转 base64（预设动作已内置）。
 
 ### 3.7 批量、验证与下单
 
-大批量分批执行，每步验证。
+- 大批量按 20–25 个一组，用 `eda_batch`（PCB 可 `commandGroup: true` 原子化）或 `eda_script`
+- 写线 / 改连接后 `eda_check get_netlist`；布局 / 走线后 `eda_check run_drc`；未布线 `eda_check get_unrouted`
+- 长操作前告诉用户；完成后 `eda_project save` 保存并确认导出文件存在
+- **下单（eda_order）是外部动作**：用户明确要求后才能调用；默认只返回 URL；
+  `open: true` 才打开页面（浏览器版返回 UNSUPPORTED_IN_BROWSER 并把 URL 放进 message）；
+  旧版回退（`confirm: true`）只在 EDA 内打开下单弹窗，由用户在弹窗内完成——不要声称已下单成功
 
-- 大批量操作按 20–25 个一组，用 `eda_batch` 或 `eda_script`
-- 写线、改连接后按 3.3 读网表逐引脚核对，不能只凭 `ok:true`
-- 长操作先告诉用户；每步检查返回值，完成后调用 `sch_Document.save()` / `pcb_Document.save()`，并确认导出文件存在
-- `pcb_ManufactureData` / `sch_ManufactureData` 的下单 URL 接口会生成真实订单数据；先征得用户同意，默认只返回 URL，不自动打开网页
+### 3.8 常用类（仅兜底用）
 
-### 3.8 常用类
+| 类别 | 常用类 |
+|---|---|
+| 工程 / 文档 | `DMT_Project`、`DMT_EditorControl`、`DMT_Schematic`、`DMT_Pcb`、`DMT_Board` |
+| 器件库 | `LIB_LibrariesList`、`LIB_Device`、`LIB_Footprint`、`LIB_Symbol` |
+| 原理图 Source（v4.1.83+） | `SCH_SourcePrimitiveComponent`、`SCH_SourcePrimitiveWire`、`SCH_SourcePin`、`SCH_SourceDocument` |
+| 原理图画布 / 检查 | `SCH_PrimitiveComponent`、`SCH_PrimitiveWire`、`SCH_PrimitiveAttribute`、`SCH_Document`、`SCH_Drc` |
+| PCB | `PCB_Document`、`PCB_PrimitiveLine`（走线）、`PCB_PrimitiveVia`、`PCB_PrimitivePolyline`、`PCB_PrimitivePour`、`PCB_PrimitiveFill`、`PCB_PrimitiveComponent`、`PCB_PrimitiveAttribute`、`PCB_Drc`、`PCB_Layer` |
+| 生产资料 | `PCB_ManufactureData`、`SCH_ManufactureData` |
+| 文件 / 环境 | `SYS_FileSystem`、`SYS_Environment`、`SYS_FileManager` |
 
-| 类别 | 用途 | 常用类 |
+注意：**没有 `PCB_PrimitiveTrack`**——直线与圆弧走线都是 `PCB_PrimitiveLine`。表内方法签名仍要 `eda_api` 确认。
+
+### 3.9 语义工具边界表
+
+| 需求 | 用 | 不要用 |
 |---|---|---|
-| 工程 / 文档 | 创建、打开工程，管理文档、标签页和编辑器 | `DMT_Project`、`DMT_EditorControl`、`DMT_Schematic`、`DMT_Pcb`、`DMT_Board` |
-| 器件库 | 查系统库、搜索器件、读取符号几何 | `LIB_LibrariesList`、`LIB_Device`、`LIB_Symbol` |
-| 原理图 Source | 不打开页面直接增删改器件、连线、读取引脚 | `SCH_SourcePrimitiveComponent`、`SCH_SourcePrimitiveWire`、`SCH_SourcePin`、`SCH_SourceDocument` |
-| 原理图文档 / 检查 / 导出 | 等待画布重建、DRC、网表 / BOM / 图片 | `SCH_Document`、`SCH_Drc`、`SCH_ManufactureData` |
-| PCB | PCB 文档、图元绘制、DRC、制造文件、网络 | `PCB_Document`、`PCB_Primitive*`、`PCB_Drc`、`PCB_ManufactureData`、`PCB_Net` |
-| 文件 / 环境 | 本地文件读写、版本 / 运行模式探测 | `SYS_FileSystem`、`SYS_Environment` |
+| 看环境 / 版本 / 选中 | `eda_context` | 不要用它查工程状态 |
+| 查工程 / 开图页 / 保存 | `eda_project` | 不要用 `eda_context` 代替 |
+| 放置库里的器件到画布 | `eda_schematic / eda_pcb place_component` | 新建库条目用 `eda_library create_device / create_footprint / create_symbol`；移动已有器件用 `move` |
+| 移动 / 连线 / 改已有器件 | `eda_schematic` / `eda_pcb`（不含 place_component） | `place_component` 只放新器件 |
+| 位号改名 | `eda_schematic set_designator` 的 `to` | 不要在 PCB 单独改位号值 |
+| 位号文字移动 / 旋转 | `eda_schematic / eda_pcb set_designator` 的 `x / y / rotation` | 不要用 `move`（那是器件本体） |
+| 网表核对 | `eda_check get_netlist` | `eda_export export_netlist` 只落盘不比对 |
+| EDA 产出文件落盘 | `eda_export` | 不要 `eda_script` 手工转 base64（预设已内置） |
+| 系统库改属性 / 绑定 | 先 `copy_entry` 到工程库，再 `modify_entry` / `bind_*` | 不要直接 modify 系统库 |
+| 标准封装几何 | `create_footprint` + `wizard` 参数 | 不要手拼焊盘坐标数组 |
+| 结果未知 / 超时 | `eda_task` | 不要盲目重试写操作 |
+| 下单 | `eda_order` | 不要用 `eda_call` 调 place*Order |
 
-原理图 Source 类仅 v4.1.83+；v3.2 用 `sch_Primitive*`。表内其余类的方法仍要 `eda_api` 确认。
+### 3.10 库条目几何创建（贴图工作流）
+
+用户把数据手册的**引脚图 / 封装尺寸图**贴给你时：
+
+1. 读图提取尺寸（封装向导单位毫米）。
+2. `eda_library create_device / create_footprint / create_symbol` 创建骨架（`libraryUuid: "project"` → 当前工程库；系统库直接拒绝）。
+3. 标准封装（Chip / SOP / QFN / BGA / SOT / DIP 等 15+ 型）传 `wizard` 参数（字段用 `eda_api` 查 `ILIB_FootprintWizard*Params`）。
+   注意：向导会**先清空画布图元**再生成（只用于刚建的空骨架）；返回 `false` 表示「本次同步未完成」，要 render / getGeometry 回读确认。
+4. 异形封装：`get_source` 读刚建条目的文档源码 → 按显式坐标改写 → `update_source` 写回（先读后改，不从零拼接）。
+5. **验证闭环**：`getGeometry` 回读比对 → `render` 拿渲染图目检 →（可选）`place_component` 到画布 + `eda_view take_screenshot` →
+   提示用户确认后再批量使用。库几何没有 `eda_check` 级自动验证，用户确认是必要环节。
 
 ## 4. 连接与排错
 
 ### 4.1 连续调用返回同一结果
 
 - 手动拼 MCP `tools/call` 时，给 `params._meta['claudecode/toolUseId']` 或 `_meta.idempotencyKey` 一个唯一值
-- 原生工具调用由客户端自动带；手动 HTTP / 脚本调用建议也带，避免旧版桥接命中第一次的任务缓存
+- 原生工具调用由客户端自动带；手动 HTTP / 脚本调用建议也带，避免命中旧任务缓存
 - 当前桥接在缺少幂等键时不再复用旧结果；仍看到重复结果时先检查这个键
-- 手动调 `/mcp` 只带 `Authorization`、`Content-Type`、`Accept`，**不要带 `X-Client-Id` / `X-Lease-Id`**；长 JSON 用 `--data @tmp/call.json`
+- 手动调 `/mcp` 只带 `Authorization`、`Content-Type`、`Accept`，**不要带 `X-Client-Id` / `X-Lease-Id`**
 
 ### 4.2 连接与异常恢复
 
-`EDA_NOT_CONNECTED` 表示 **扩展与桥接服务断开**。先看扩展状态面板和 `/v1/health`，再决定恢复方式，不要一律让用户刷新或重启：
+`EDA_NOT_CONNECTED` 表示**扩展与桥接服务断开**。先看扩展状态面板和 `/v1/health`，再决定恢复方式：
 
 | 现象 | 判断 | 处理 |
 |---|---|---|
 | 面板显示未连接、`/v1/health` 不通、服务窗口已退出 | 网关进程异常 | 重新运行 `node bridge.mjs` 或 `start-gateway.bat`，再让扩展重新连接 |
-| 面板仍显示「已连接」、health 正常，但工具 `TASK_TIMEOUT` / `EDA_NOT_CONNECTED`，或报 `undefined.forEach` 等扩展内部错误 | 扩展内部异常（如 `SCH_SelectControlUtil`），网关健康也救不回来 | 浏览器版刷新页面（F5）；桌面客户端重开 EDA 窗口 / 重启客户端。重启网关无效 |
-| 面板已连接，只有手动 HTTP 调用报 `EDA_NOT_CONNECTED` | 多半是手动调用混入了扩展通道头 | 去掉 `X-Client-Id` / `X-Lease-Id`，见 v4.1 |
+| 面板仍显示「已连接」、health 正常，但工具 `TASK_TIMEOUT` / `EDA_NOT_CONNECTED`，或报 `undefined.forEach` 等扩展内部错误 | 扩展内部异常（如 `SCH_SelectControlUtil`） | 浏览器版刷新页面（F5）；桌面客户端重开 EDA 窗口 / 重启客户端。重启网关无效 |
+| 面板已连接，只有手动 HTTP 调用报 `EDA_NOT_CONNECTED` | 多半是手动调用混入了扩展通道头 | 去掉 `X-Client-Id` / `X-Lease-Id`，见 4.1 |
+
+**新错误码处置**：
+
+- `DOC_NOT_ACTIVE` → 用 `eda_project open_page` 打开并激活目标文档后再调
+- `DOC_TYPE_MISMATCH` → 当前激活文档类型不对（如 gerber 需要 PCB）
+- `TASK_TIMEOUT` / 结果未知 → 长动作（start_auto_route / import_changes / take_screenshot_3d）超时预算 600s；
+  超时后任务在桥接侧仍会完成，**先 `eda_task(taskId)` 取回迟到结果**再决定下一步，
+  写操作盲目重试会双重导入 / 重复铺铜
+- `UNSUPPORTED_IN_VERSION` → 该版本没有该能力，按 1.1 版本表走替代路径，不要反复重试
 
 - **长任务前**：先确认连接（`/v1/health` 或 `eda_context`）；会话中断可能导致后台进程退出
 - **私有化浏览器版**：内网 / 私有 origin 自动允许；公网自定义域名首次需输入服务窗口的 6 位配对码，之后保存令牌

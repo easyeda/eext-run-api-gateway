@@ -75,7 +75,7 @@ export class DocService {
 		if (namespace === 'eda') {
 			const overview = await this.overview();
 			const types = (overview.eda || []).map((item: any) => ({ name: item.name, comment: item.comment }));
-			return { namespace, count: types.length, types, note: '用 eda_api({ className }) 查看某个类型的方法列表；eda_api_search(query) 按关键字检索。' };
+			return { namespace, count: types.length, types, note: 'Use eda_api({ className }) to list a type methods; eda_api({ query }) for keyword search.' };
 		}
 		const data = await this.help(namespace);
 		const types = (data.types || []).map((item: any) => ({ name: item.name, comment: item.comment }));
@@ -89,7 +89,7 @@ export class DocService {
 				this.classCache.set(key, await this.help(namespace, className));
 			}
 			catch (error) {
-				return { error: String((error as any)?.message || error), hint: 'className 必须是类型名（如 LIB_Device）；可用 eda_api_search 检索。' };
+				return { error: String((error as any)?.message || error), hint: 'className 必须是类型名（如 LIB_Device）；可用 eda_api({ query }) 检索。' };
 			}
 		}
 		return this.classCache.get(key);

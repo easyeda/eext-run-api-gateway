@@ -99,8 +99,9 @@ Security
 - The bridge does no approval; anyone holding the MCP token can call every EDA API. Enable write
   confirmations in your agent client and back up important projects.
 - The online browser edition has no desktop system APIs (sys_FileSystem, sys_Window, ...).
-  Calls return API_UNAVAILABLE_IN_BROWSER; to save an EDA-generated file, use eda_script to return
-  base64 and let the agent write it with its own filesystem.
+  Calls return API_UNAVAILABLE_IN_BROWSER; to save an EDA-generated file, use eda_export
+  (it returns base64 directly in the browser edition) and let the agent write it with its own
+  filesystem.
 - Private/intranet browser deployments: the bridge automatically allows localhost, private IPs,
   single-label hostnames and intranet domains. Public custom-domain deployments require the 6-digit
   pairing code from the service window the first time; the token is then stored for reconnects.

@@ -94,7 +94,7 @@ README.txt              本说明（English: README.en.txt）
 - 桥接不做审批；拿到 MCP 令牌的 Agent 可以执行全部 EDA 接口。请在 Agent 客户端里开启
   写操作确认，并在重要工程上先备份。
 - 在线浏览器版没有桌面客户端的系统级接口（如 sys_FileSystem、sys_Window）。
-  调用不可用接口会返回 API_UNAVAILABLE_IN_BROWSER；需要 EDA 产出的文件时用 eda_script
-  返回 base64，再由 Agent 自己写盘。
+  调用不可用接口会返回 API_UNAVAILABLE_IN_BROWSER；需要 EDA 产出的文件时用 eda_export
+  （浏览器版直接返回 base64），再由 Agent 自己写盘。
 - 私有化 / 内网部署的浏览器版：桥接会自动允许 localhost、内网 IP、单标签主机名和内网域名，
   直接连接；公网自定义域名的部署首次需要在设置里输入服务窗口显示的 6 位配对码，之后自动重连。

@@ -4,7 +4,7 @@
 
 让嘉立创EDA专业版（EasyEDA Pro）和你自己的 AI 工具连起来。你在 Trae、WorkBuddy、Codex、Claude Code 等 AI 里说人话，它就能读取和修改当前 EDA 工程。
 
-此版本 V2 是 V1 的重大变更，运行的脚本和 SKILL 不兼容旧版，请重新按下面的教程安装和桥接。
+此版本 V2 是 V1 的重大破坏性更新，运行的脚本和 SKILL 不兼容旧版，请重新按下面的教程安装和桥接。
 
 **V2.x 和 V1.x 版本的区别**：
 
@@ -70,7 +70,7 @@
 设置页 **接入 Agent → 让 Agent 自己安装** 会自动生成并填好这段提示词。
 
 Agent 会按 `AGENT-SETUP.md` 完成：复制服务、安装 `easyeda-gateway` 技能、注册 MCP 工具并启动服务。
-最后让它调用 `eda_context` 验证，能返回当前工程就成功了。
+最后让它调用 `eda_project get_status` 验证，能返回当前工程就成功了。
 
 如果 AI 不能改自己的配置，它会给你一段配置和步骤，按它说的粘贴即可。
 
@@ -112,10 +112,10 @@ Agent 会按 `AGENT-SETUP.md` 完成：复制服务、安装 `easyeda-gateway` �
 | 之前装过 easyeda-api / 旧版扩展 | 移除或禁用旧版 `easyeda-api` 技能，避免它继续走 49620–49629 的 WebSocket 桥接 |
 | 配对码总是错 | 只有 `autoPair: false` 时才需要配对码；配对码 10 分钟换一次，用窗口里最新显示的 |
 | AI 说 `EDA_NOT_CONNECTED` | **EDA 扩展未连接桥接服务**；本地服务没运行、面板被关闭或连接断开，点菜单重新打开桥接 |
-| AI 说接口不存在 | 先让 AI 调 `eda_context`；浏览器版没有系统接口 |
+| AI 说接口不存在 | 先让 AI 调 `eda_context` 读版本；语义工具失败按 `error.code` 处理（`UNSUPPORTED_IN_VERSION` = 该版本没有该能力） |
 | 移动 Agent 安装服务的目录后 AI 连不上 | 停止并重新启动服务，把 Agent 的 MCP 配置里的 `bridge.mjs` 路径改成新位置 |
 | WorkBuddy 用 stdio 还要先开 bat 吗 | 不需要；`--mcp-stdio` 会自动拉起后台服务（`autoPair: true`）。HTTP 接入仍需要服务先运行 |
-| 保存文件失败 | 浏览器版没有 `sys_FileSystem`，让 AI 用 `eda_script` 返回 base64 后自己写盘 |
+| 保存文件失败 | 浏览器版没有 `sys_FileSystem`；`eda_export` 会直接返回 base64，让 AI 写盘即可 |
 | 不知道 AI 支不支持 MCP | 在 AI 的设置里找「MCP / MCP Servers / 连接器」 |
 
 ---
@@ -179,26 +179,36 @@ stdio 会先找正在运行的本地服务；找不到时自动在后台拉起�
 
 | 工具 | 说明 |
 |---|---|
-| `eda_context` | 工程、文档、图页、选中对象、EDA 版本、客户端/浏览器模式、系统接口能力 |
-| `eda_api` | 渐进查询命名空间 / 类 / 方法签名 |
-| `eda_api_search` | 按关键字检索 API 索引 |
-| `eda_call` | 调用 `eda.<class>.<method>(...args)` |
-| `eda_batch` | 一次执行多次调用 |
-| `eda_script` | 在 EDA 运行时执行异步函数体（注入 `eda`） |
-| `eda_save_file` | 调用返回文件的接口；传 `path` 直接写工作区，不传弹保存对话框 |
-| `eda_task_status` | 查询任务状态 |
+| `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
+| `eda_project` | 工程域：`get_status` / `list_projects` / `open_project` / `open_page`（返回 tabId）/ `save_document` / `close_document` |
+| `eda_api` | 查 API 文档：`query` 关键字检索；`className` / `methodName` 渐进查签名（兜底调用前使用） |
+| `eda_library` | 库：`list_libraries` / `search_devices`（支持 lcsc）/ `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol`（含向导几何）/ `get_source` / `update_source` / `modify_entry` / `render_entry` |
+| `eda_call` | 单次底层调用（兜底，先查 API） |
+| `eda_batch` | 顺序多次调用；`commandGroup: true` PCB 原子批量 |
+| `eda_script` | 异步函数体兜底（120s 超时） |
+| `eda_pcb` | PCB：`get_snapshot` / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` / `route_tracks` / `start_auto_route`（ULTRA_FAST）/ `add_vias` / `set_designator`（位号文字）/ `delete_primitives` / `import_changes`（原理图→PCB） |
+| `eda_schematic` | 原理图：`get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator`（改名 + 位号文字）/ `delete_primitives` / `import_changes`（PCB→原理图） |
+| `eda_check` | 验证：`get_netlist` / `run_drc` / `get_unrouted` |
+| `eda_export` | 文件落盘：`export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` 预设 + `save_file` 任意接口兜底 |
+| `eda_task` | 按 taskId 查任务状态（超时 / 响应丢失后取回迟到结果） |
+| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
+| `eda_order` | 下单：`order_pcb` / `order_smt` / `order_components` / `order_layout` / `order_shell3d`；默认只回 URL，不自动打开不自动提交 |
 
-`eda_call` / `eda_batch` / `eda_save_file` 的类参数名统一为 `className`。
+兜底调用（`eda_call` / `eda_batch` / `eda_script`）的类参数名为 `className`，且必须先用 `eda_api` 确认签名；
+语义工具（`eda_pcb` 等）内部已做版本探测与 v3.2 降级，直接调用，失败按 `error.code` 处理。
 
 API 索引通常不需要手动维护：运行时启动后会比较当前 EDA 版本与已有索引，版本不一致（包括 EDA 降级）
 就在后台自动重建并上传，不使用比当前 EDA 更新的索引；设置页的「更新 API 索引」只用于强制刷新。
 
 ## 文件保存
 
-是否需要写文件、写到哪个目录，由 Agent 根据用户设置的工作区决定；优先写用户工作区。
+是否写文件、写到哪个目录，由 Agent 根据用户设置的工作区决定；优先写用户工作区。
 
-- 编辑器接口能直接产出的文件（Gerber、BOM、坐标、STEP、PDF）：用 `eda_save_file`。
-  传 `path`（包含文件名的绝对路径）直接写入工作区；不传时弹系统保存对话框。
+- **EDA 产出的文件统一走 `eda_export`**：预设 `export_bom` / `export_gerber` / `export_pick_place` /
+  `export_step` / `export_pdf` / `export_netlist`（按当前激活文档自动选 PCB 或原理图接口）；
+  `save_file` 动作兜底任意返回文件的接口。桌面版传 `path` 直写（不覆盖，`overwrite: true` 先删），
+  不传弹保存对话框；**浏览器版直接返回 base64**，由 Agent 自己写盘。
+- BOM / 坐标文件是 UTF-16 LE + TSV（带 BOM），按 UTF-8 / 逗号解析会乱码。
 - Agent 自己生成的内容（报告、CSV、脚本）：直接用 Agent 自己的文件系统写，不走 MCP。
 
 单个工具结果超过 256KB 时，桥接会把完整 JSON 写入 `blobs/` 目录，返回 `path` 和 preview，Agent 直接读取该文件。
@@ -209,15 +219,14 @@ API 索引通常不需要手动维护：运行时启动后会比较当前 EDA �
 
 - `eda_context.eda.capabilities.systemApi` 为 `false`；
 - 不可用接口返回 `API_UNAVAILABLE_IN_BROWSER`；
-- `eda_save_file` 返回 `UNSUPPORTED_IN_BROWSER`；需要 EDA 产出的文件时，用 `eda_script`
-  返回 base64，再由 Agent 自己写盘。
+- 需要文件时 `eda_export` 直接返回 base64（超 256KB 走 blobs 文件），由 Agent 自己写盘。
 
 ## 安全边界
 
 - 服务只监听 `127.0.0.1`；除健康检查和配对外都需要 Bearer 令牌。
 - 桥接不做审批，拿到令牌的 Agent 可以执行全部 EDA 接口，包括 `sys_*`。
 - 请在 Agent 客户端里开启写操作确认，并在重要工程上先备份。
-- `eda_save_file` 可以按 Agent 指定的绝对路径写入本机文件；请确认工作区路径。
+- `eda_export`（含 `save_file` 动作）可以按 Agent 指定的绝对路径写入本机文件；请确认工作区路径。
 - 浏览器版跨域：公有云接受嘉立创EDA / EasyEDA 官方域名；本地 / 内网私有部署自动允许；
   公网自定义域名的私有部署首次需要输入配对码。
 
@@ -225,10 +234,11 @@ API 索引通常不需要手动维护：运行时启动后会比较当前 EDA �
 
 ```shell
 npm install
-npm run build     # 版本 patch +1，产物 build/dist/run-api-gateway_v<版本>.eext
+npm run build     # 使用 extension.json 正式版本打包，不修改版本文件
+npm run build:dev # 临时版本 <version>-<MMDDHHmm>，构建后还原
 npm run debug     # 联调，不递增版本
 npm run lint
-npm run index:generate   # 重新生成内置 API 索引（运行时索引会按 EDA 版本自动更新）
+npm run index:generate   # 生成内置 API 索引（需运行中的客户端；--cli 免面板模式）
 ```
 
 | 路径 | 内容 |
@@ -236,7 +246,9 @@ npm run index:generate   # 重新生成内置 API 索引（运行时索引会按
 | `src/index.ts` | 扩展入口：后台运行时、菜单、状态小窗 / 设置页 |
 | `src/core/runtime.ts` | 后台运行时：连接、心跳、任务轮询、执行 |
 | `src/core/control.ts` | 设置页控制：配对、状态、MCP 配置、日志、诊断 |
-| `src/core/executor.ts` | 任务执行与结果规范化 |
+| `src/core/executor.ts` | 任务执行与结果规范化；语义工具路由 |
+| `src/core/tool-kit.ts` | 语义工具共享层：结果包装、运行时探测、校验、轮询 |
+| `src/core/project.ts` 等 | 语义工具实现：project / library / pcb / schematic / check / export / view / order |
 | `iframe/src/` | 设置面板源码（无框架） |
 | `bridge/bridge.mjs` | 本地桥接服务（单文件、零依赖） |
 | `bridge/AGENT-SETUP.md` | 给 Agent 看的自助接入指引 |

@@ -6,6 +6,8 @@
  *
  * 用法（需要桌面客户端已打开、扩展已安装并开启外部交互）：
  *   node tools/gen-api-index.mjs [--session <会话ID>]
+ * 或免面板模式（只用 CLI 逐类查询 sys_Help，无需安装扩展）：
+ *   node tools/gen-api-index.mjs --cli
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,6 +22,9 @@ const cli = process.env.EDA_CLI || (process.platform === 'win32' ? 'lceda-pro' :
 function run(args, input) {
 	return execFileSync(cli, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, input });
 }
+
+/** buildIndex 逐个读 sys_Help，714+ 类型会超过 invoke 默认 60s 预算，放宽到 10 分钟 */
+const INVOKE_TIMEOUT_MS = 600000;
 
 function sessionId() {
 	const flag = process.argv.indexOf('--session');
@@ -49,15 +54,92 @@ if (!frame) {
 const index = await frame.contentWindow.__hub.docs.buildIndex();
 return JSON.stringify(index);`;
 
-const out = run(['invoke', '--session', sessionId(), '--code', code]);
-const line = out.split(/\r?\n/).find(item => item.trim().startsWith('{'));
-const envelope = JSON.parse(line);
-if (!envelope.ok) {
-	throw new Error(envelope.error?.message || 'invoke 失败');
+/** --cli 模式：不走面板，直接用 CLI 的 doc api 全量 dump + 并发逐类查询拼装索引（同源 sys_Help）。 */
+async function buildIndexFromCli() {
+	const { execFile } = await import('node:child_process');
+	const exec = args => new Promise((resolve, reject) => {
+		execFile(cli, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 60000 }, (error, stdout) => {
+			if (error && !stdout) {
+				reject(error);
+				return;
+			}
+			const jsonLine = String(stdout).split(/\r?\n/).find(item => item.trim().startsWith('{'));
+			if (!jsonLine) {
+				reject(new Error(`CLI 无 JSON 输出：${args.join(' ')}`));
+				return;
+			}
+			const envelope = JSON.parse(jsonLine);
+			if (!envelope.ok) {
+				reject(new Error(envelope.error?.message || 'CLI 查询失败'));
+				return;
+			}
+			resolve(envelope.value);
+		});
+	});
+
+	const doctor = await exec(['doctor']);
+	const edaVersion = String(doctor.bridgeVersion || '').match(/(\d+\.\d+\.\d+)/)?.[1] || 'unknown';
+	const bare = await exec(['doc', 'api']);
+	const names = (bare.types || []).map(type => type.name);
+	const bareByName = new Map((bare.types || []).map(type => [type.name, type]));
+
+	// 并发逐类查询（每类给出 callPath 与 methods），池大小 8
+	const concurrency = 8;
+	const details = new Map();
+	let cursor = 0;
+	async function worker() {
+		while (cursor < names.length) {
+			const name = names[cursor++];
+			try {
+				const value = await exec(['doc', 'api', '--class-name', name]);
+				details.set(name, value);
+			}
+			catch {
+				// 单类失败不阻塞整体（bare dump 仍有 name / comment / visibility）
+			}
+		}
+	}
+	await Promise.all(Array.from({ length: concurrency }, worker));
+
+	const guessKind = name => (name.startsWith('E') ? 'enum' : name.startsWith('I') ? 'interface' : name.startsWith('T') ? 'type' : 'class');
+	const types = names.map((name) => {
+		const detail = details.get(name);
+		const bareType = bareByName.get(name) || {};
+		return {
+			name,
+			comment: bareType.comment || detail?.title || '',
+			kind: guessKind(name),
+			visibility: bareType.visibility || detail?.visibility || 'public',
+			callPath: detail?.callPath,
+			methods: (detail?.methods || []).map(method => ({ name: method.name, comment: method.comment, visibility: method.visibility })),
+		};
+	});
+	return { edaVersion, types };
 }
-const index = JSON.parse(envelope.value);
-const payload = { edaVersion: index.edaVersion, generatedAt: new Date().toISOString(), types: index.types };
-const target = path.join(root, 'src/assets/api-index.json');
-fs.mkdirSync(path.dirname(target), { recursive: true });
-fs.writeFileSync(target, `${JSON.stringify(payload)}\n`);
-console.log(`已写入 ${path.relative(root, target)}：EDA ${payload.edaVersion}，${payload.types.length} 个类型，${(fs.statSync(target).size / 1024).toFixed(0)} KB`);
+
+if (process.argv.includes('--cli')) {
+	buildIndexFromCli().then((index) => {
+		const cliPayload = { edaVersion: index.edaVersion, generatedAt: new Date().toISOString(), types: index.types };
+		writePayload(cliPayload);
+	}).catch((error) => {
+		console.error(error);
+		process.exitCode = 1;
+	});
+}
+else {
+	const out = run(['invoke', '--session', sessionId(), '--code', code, '--timeout', String(INVOKE_TIMEOUT_MS)]);
+	const line = out.split(/\r?\n/).find(item => item.trim().startsWith('{'));
+	const envelope = JSON.parse(line);
+	if (!envelope.ok) {
+		throw new Error(envelope.error?.message || 'invoke 失败');
+	}
+	const index = JSON.parse(envelope.value);
+	writePayload({ edaVersion: index.edaVersion, generatedAt: new Date().toISOString(), types: index.types });
+}
+
+function writePayload(data) {
+	const target = path.join(root, 'src/assets/api-index.json');
+	fs.mkdirSync(path.dirname(target), { recursive: true });
+	fs.writeFileSync(target, `${JSON.stringify(data)}\n`);
+	console.log(`已写入 ${path.relative(root, target)}：EDA ${data.edaVersion}，${data.types.length} 个类型，${(fs.statSync(target).size / 1024).toFixed(0)} KB`);
+}

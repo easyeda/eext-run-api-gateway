@@ -36,7 +36,9 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 | [src/index.ts](src/index.ts) | 扩展入口：`activate` 启动 `BridgeRuntime`、`openPanel`（380×90 状态小窗）、`openSettings`（440×640）、`selftest` |
 | [src/core/runtime.ts](src/core/runtime.ts) | 后台运行时：发现服务、心跳、任务长轮询、执行、索引同步 |
 | [src/core/control.ts](src/core/control.ts) | 设置页控制：配对、状态、MCP 配置、活动、导出、日志、诊断、索引 |
-| [src/core/executor.ts](src/core/executor.ts) | 工具执行器：claim → 执行 → `toPlain` 规范化 → 回传；`eda_save_file` |
+| [src/core/executor.ts](src/core/executor.ts) | 工具执行器：claim → 执行 → `toPlain` 规范化 → 回传；语义工具路由 |
+| [src/core/tool-kit.ts](src/core/tool-kit.ts) | 语义工具共享层：结果包装（`ok` / `ToolError`）、运行时探测、动态调用、校验、轮询、commandGroup |
+| [src/core/project.ts](src/core/project.ts) 等 | 语义工具实现：project / library / pcb / schematic / check / export / view / order，一个 action 一条链路（v4.1 主通道 + v3.2 降级见 MCP 改造方案 §9 矩阵） |
 | [src/core/protocol.ts](src/core/protocol.ts) | 协议常量与类型（无会话 / Agent / 策略类型） |
 | [src/core/bridge-client.ts](src/core/bridge-client.ts) | HTTP 客户端（统一走 `eda.sys_ClientUrl.request`）、`BridgeError` |
 | [src/core/connection.ts](src/core/connection.ts) | 服务发现、连接配置校验、浏览器版提示 |
@@ -81,7 +83,7 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 所以丢响应不丢任务。
 
 **没有审批 / 没有权限模式**：桥接和扩展都不判断 read / write / dangerous，不弹确认框，
-不提供「只读 / 全自动」。`eda_call`、`eda_batch`、`eda_script`、`eda_save_file` 直接执行。
+不提供「只读 / 全自动」。`eda_call`、`eda_batch`、`eda_script`、`eda_export` 及全部语义工具直接执行。
 是否允许写操作由 Agent 客户端自己控制。**不要重新引入 `policy.ts` / `methodRisk` / `awaiting_approval`**，
 除非需求明确要求恢复审批。
 
@@ -92,13 +94,13 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 与 `eda.capabilities.systemApi` / `capabilities.saveFile`（运行时探测）。私有化部署可能是
 专属客户端（`runtime=desktop`，仅在线模式）或浏览器版（`runtime=browser`）。
 执行器在浏览器版调用不可用的 `sys_*` 时返回 `API_UNAVAILABLE_IN_BROWSER`；
-`eda_save_file` 返回 `UNSUPPORTED_IN_BROWSER`；需要 EDA 产出的文件时，用 `eda_script`
-返回 base64，再由 Agent 自己写盘。
+需要 EDA 产出的文件时，`eda_export` 直接返回 base64（超 256KB 走 blobs 文件），由 Agent 自己写盘。
 这不是权限限制，是运行时能力差异。
 
-**MCP 工具**（`bridge.mjs` 的 `MCP_TOOLS`，端点 `POST /mcp`）：
-`eda_context`、`eda_api`、`eda_api_search`、`eda_call`、`eda_batch`、`eda_script`、
-`eda_save_file`、`eda_task_status`。
+**MCP 工具**（`bridge.mjs` 的 `MCP_TOOLS`，共 14 个，端点 `POST /mcp`）：
+`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_batch`、`eda_script`、
+`eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`。
+action 命名统一 `动词_名词`（如 `get_snapshot` / `add_pour` / `route_tracks` / `export_bom` / `order_pcb`）。
 `initialize` 返回 `instructions`，工具定义带 `annotations`（读写提示）。
 
 **Agent 接入**：桥接不启动 Agent。两种方式：
@@ -117,11 +119,14 @@ Agent 再把服务复制到自己的默认 MCP / 服务目录、安装技能、�
 仅做扩展开发时保留 `easyeda-api`，但禁止再走它的 WebSocket 桥接。
 
 **文件产出**：
-- `eda_save_file`：调用接口 → 返回值是 File / Blob / 字符串 / 字节数组时，传 `path` 用
-  `sys_FileSystem.saveFileToFileSystem` 直接写入该绝对路径；不传 `path` 则 `host.saveFile`
-  弹系统保存对话框。桌面版可用，浏览器版返回 `UNSUPPORTED_IN_BROWSER`。
-- Agent 自己生成的内容（报告、CSV、脚本）直接用自己的文件系统写，不经过桥接；浏览器版需要
-  EDA 产出的文件时用 `eda_script` 返回 base64。
+- **EDA 产出的文件统一走 `eda_export`**：预设 `export_bom` / `export_gerber` / `export_pick_place` /
+  `export_step` / `export_pdf` / `export_netlist`（按当前激活文档自动选 PCB / 原理图接口）；
+  `save_file` 动作兜底任意返回文件的接口：返回值是 File / Blob / 字符串 / 字节数组时，传 `path` 用
+  `sys_FileSystem.saveFileToFileSystem` 直接写入该绝对路径（不覆盖，`overwrite: true` 先删）；
+  不传 `path` 则 `host.saveFile` 弹系统保存对话框。
+- **浏览器版**：`eda_export` 直接返回 base64（超 256KB 由执行器走 blobs 文件），由 Agent 自己写盘，
+  不再返回 `UNSUPPORTED_IN_BROWSER`。
+- Agent 自己生成的内容（报告、CSV、脚本）直接用自己的文件系统写，不经过桥接。
 
 **API 索引三级来源**：扩展数据库里用户生成的（设置 → 诊断 → 更新 API 索引）
 > 本地服务上版本一致的快照 > 打包内置的 `api-index.json`。
@@ -217,7 +222,8 @@ Node 20 下 `ts-node ./build/version.ts` 会报 `ERR_UNKNOWN_FILE_EXTENSION`。
 - 插件与桥接服务都不保存模型密钥。
 - **桥接不做审批、不做权限模式、不保留 `sys_*` 黑名单**：拿到 MCP 令牌的 Agent 可以执行全部 EDA 接口。
   这是产品决定；文档和设置页必须明确提示用户在 Agent 客户端里开启写操作确认。
-- 浏览器版缺少系统接口是能力差异，不是安全边界；必须通过 `eda_context` / MCP instructions / 明确错误告诉 Agent。
+- 浏览器版缺少系统接口是能力差异，不是安全边界；必须通过 `eda_context` / MCP instructions / 明确错误告诉 Agent，
+  文件类需求由 `eda_export` 的 base64 / blobs 机制兜底。
 
 ## 联调提示
 

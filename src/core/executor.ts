@@ -4,13 +4,25 @@
  * 单任务流程：claim → 执行 → 规范化结果 → 回传。
  * 桥接不做审批、不做风险分级；是否允许写操作由 Agent 客户端自己控制。
  * 已认领的任务桥接服务绝不重投；未认领的任务会回到队列，所以丢弃超时的长轮询响应不会丢任务。
+ *
+ * 语义工具（project / library / pcb / schematic / check / export / view / order）的逻辑在各自模块，
+ * 这里的 dispatch 只做路由；底层通用工具（call / batch / script）仍在本文件执行。
  */
 import type { BridgeClient } from './bridge-client';
 import type { DocService } from './doc-service';
 import type { Host } from './host';
 import type { Task } from './protocol';
+import { handle as checkHandle } from './check';
 import { collectContext } from './context';
+import { handle as exportHandle } from './export';
+import { handle as libraryHandle } from './library';
+import { handle as orderHandle } from './order';
+import { handle as pcbHandle } from './pcb';
+import { handle as projectHandle } from './project';
 import { MAX_LIST_ITEMS, MAX_RESULT_BYTES } from './protocol';
+import { handle as schematicHandle } from './schematic';
+import { ToolError, withCommandGroup } from './tool-kit';
+import { handle as viewHandle } from './view';
 
 export interface ExecutorDeps {
 	host: Host;
@@ -20,16 +32,7 @@ export interface ExecutorDeps {
 	onActivity?: (task: Task, patch: { status: string; error?: string }) => void;
 }
 
-/** 带错误码的执行错误：MCP 会把 code 一起返回给 Agent */
-export class ToolError extends Error {
-	readonly code: string;
-
-	constructor(code: string, message: string) {
-		super(message);
-		this.name = 'ToolError';
-		this.code = code;
-	}
-}
+export { ToolError };
 
 function bytesToBase64(bytes: Uint8Array): string {
 	let binary = '';
@@ -133,27 +136,6 @@ export function toPlain(value: any, depth = 0, seen: WeakSet<object> = new WeakS
 	return String(value);
 }
 
-/** 把接口返回值变成可保存的文件：File / Blob 原样，字符串按文本，字节数组按二进制；其他类型说明接口没返回文件 */
-function toSaveFile(raw: any, fileName: string | undefined, method: string): { file: File; name: string; bytes: number } {
-	if (typeof Blob !== 'undefined' && raw instanceof Blob) {
-		const own = raw instanceof File ? raw.name : '';
-		const name = fileName || own || `${method}.bin`;
-		const file = own === name ? raw as File : new File([raw], name);
-		return { file, name, bytes: file.size };
-	}
-	if (typeof raw === 'string') {
-		const name = fileName || `${method}.txt`;
-		const file = new File([raw], name, { type: 'text/plain;charset=utf-8' });
-		return { file, name, bytes: file.size };
-	}
-	if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
-		const name = fileName || `${method}.bin`;
-		const file = new File([raw as BlobPart], name);
-		return { file, name, bytes: file.size };
-	}
-	throw new ToolError('NO_FILE', '该接口没有返回文件（需要 File / Blob / 字符串 / 字节数组）');
-}
-
 export class EdaExecutor {
 	constructor(private readonly deps: ExecutorDeps) {}
 
@@ -217,7 +199,7 @@ export class EdaExecutor {
 				if (json.length > MAX_RESULT_BYTES) {
 					const blob = await this.uploadBlob(json, `${task.name}-result.json`);
 					const preview = json.slice(0, 8000);
-					await finish('ok', { result: { __largeResult: true, path: blob.path, bytes: blob.bytes, preview, note: '结果超过 256KB，完整 JSON 已写入 path，直接读取该文件。' }, truncated: true, blobPath: blob.path });
+					await finish('ok', { result: { __largeResult: true, path: blob.path, bytes: blob.bytes, preview, note: 'The result exceeded 256KB; the full JSON was written to path — read that file directly.' }, truncated: true, blobPath: blob.path });
 				}
 				else {
 					await finish('ok', { result: plain });
@@ -244,13 +226,25 @@ export class EdaExecutor {
 
 	private async execute(task: Task): Promise<any> {
 		const args = task.args || {};
+		const ctx = { eda: this.eda, host: this.deps.host, args };
 		switch (task.name) {
 			case 'eda_context': {
-				const context = await collectContext(this.eda);
-				if (context.runtime === 'browser') {
-					context.note = 'Browser edition: desktop system APIs (sys_*) are unavailable; to save an EDA-generated file, use eda_script to return base64 and write it with the agent\'s own filesystem.';
+				// §4.1 收窄：只返回环境与画布选中；工程 / 文档 / 图页 / Board 归 eda_project status
+				const get_snapshot = await collectContext(this.eda);
+				const note: string[] = [];
+				if (get_snapshot.runtime === 'browser') {
+					note.push('Browser edition: desktop system APIs (sys_*) are unavailable.');
 				}
-				return context;
+				if (get_snapshot.note) {
+					note.push(get_snapshot.note);
+				}
+				return {
+					runtime: get_snapshot.runtime,
+					eda: get_snapshot.eda,
+					selection: get_snapshot.selection,
+					note: note.join(' '),
+					capturedAt: get_snapshot.capturedAt,
+				};
 			}
 			case 'eda_api': {
 				const namespace = args.namespace || 'eda';
@@ -262,24 +256,54 @@ export class EdaExecutor {
 				}
 				return this.deps.docs.methodInfo(args.className, args.methodName, namespace);
 			}
+			case 'eda_project':
+				return projectHandle(ctx);
+			case 'eda_library':
+				return libraryHandle(ctx);
+			case 'eda_pcb':
+				return pcbHandle(ctx);
+			case 'eda_schematic':
+				return schematicHandle(ctx);
+			case 'eda_check':
+				return checkHandle(ctx);
+			case 'eda_export':
+				return exportHandle(ctx);
+			case 'eda_view':
+				return viewHandle(ctx);
+			case 'eda_order':
+				return orderHandle(ctx);
 			case 'eda_call':
 				return this.call(args.className, args.method, Array.isArray(args.args) ? args.args : []);
 			case 'eda_batch': {
 				const calls = Array.isArray(args.calls) ? args.calls : [];
 				const stopOnError = args.stopOnError !== false;
 				const results: any[] = [];
-				for (let index = 0; index < calls.length; index++) {
-					const call = calls[index];
-					try {
-						results.push({ index, ok: true, value: toPlain(await this.call(call.className, call.method, Array.isArray(call.args) ? call.args : [])) });
-					}
-					catch (error) {
-						results.push({ index, ok: false, error: String((error as any)?.message || error) });
-						if (stopOnError) {
-							break;
+				const warnings: string[] = [];
+				const runCalls = async () => {
+					for (let index = 0; index < calls.length; index++) {
+						const call = calls[index];
+						try {
+							results.push({ index, ok: true, value: toPlain(await this.call(call.className, call.method, Array.isArray(call.args) ? call.args : [])) });
+						}
+						catch (error) {
+							results.push({ index, ok: false, error: String((error as any)?.message || error) });
+							if (stopOnError) {
+								break;
+							}
 						}
 					}
+				};
+				// commandGroup 原子批量（§4.6）：仅 PCB 场景生效；原理图忽略并给 warning
+				if (args.commandGroup === true) {
+					const group = await withCommandGroup(this.eda, runCalls).catch(async (error) => {
+						// commandGroup 内失败已回滚：结果里保留已执行项，但标记整体回滚
+						warnings.push(`commandGroup rolled back: ${String((error as any)?.message || error)}`);
+						results.length = 0;
+						return { grouped: false, rolledBack: true };
+					});
+					return { results, executed: results.length, total: calls.length, grouped: group.grouped, rolledBack: group.rolledBack, warnings };
 				}
+				await runCalls();
 				return { results, executed: results.length, total: calls.length };
 			}
 			case 'eda_script': {
@@ -287,31 +311,8 @@ export class EdaExecutor {
 				const fn = new AsyncFunction('eda', String(args.code || ''));
 				return await fn(this.eda);
 			}
-			case 'eda_save_file': {
-				if (!this.isClient()) {
-					throw new ToolError('UNSUPPORTED_IN_BROWSER', '在线浏览器版没有桌面文件系统接口；请用 eda_script 返回 base64，由 Agent 自己写盘。');
-				}
-				const raw = await this.call(args.className, args.method, Array.isArray(args.args) ? args.args : []);
-				const saved = toSaveFile(raw, args.fileName, args.method);
-				const target = typeof args.path === 'string' ? args.path.trim() : '';
-				if (target) {
-					if (typeof this.eda.sys_FileSystem?.saveFileToFileSystem !== 'function') {
-						throw new ToolError('UNSUPPORTED_IN_BROWSER', '当前编辑器没有 sys_FileSystem.saveFileToFileSystem，无法直接写入工作区');
-					}
-					const ok = await this.eda.sys_FileSystem.saveFileToFileSystem(target, saved.file, saved.name);
-					if (!ok) {
-						throw new ToolError('SAVE_FAILED', `写入文件失败：${target}（文件可能已存在或无权限）`);
-					}
-					return { saved: true, path: target, fileName: saved.name, bytes: saved.bytes };
-				}
-				if (typeof this.eda.sys_FileSystem?.saveFile !== 'function') {
-					throw new ToolError('UNSUPPORTED_IN_BROWSER', '当前编辑器没有 sys_FileSystem.saveFile，无法弹出保存对话框；请传 path 直接写入工作区。');
-				}
-				await this.deps.host.saveFile(saved.file, saved.name);
-				return { saved: true, fileName: saved.name, bytes: saved.bytes };
-			}
 			default:
-				throw new ToolError('UNKNOWN_TOOL', `未知工具：${task.name}`);
+				throw new ToolError('UNKNOWN_TOOL', `unknown tool: ${task.name} (eda_save_file merged into eda_export; eda_api_search merged into eda_api({ query }))`);
 		}
 	}
 
@@ -320,24 +321,24 @@ export class EdaExecutor {
 		const property = await docs.resolveClass(String(className || ''));
 		if (!property) {
 			if (!this.isClient() && /^sys_/i.test(String(className || ''))) {
-				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `系统接口 ${className} 仅在桌面客户端可用；当前运行在浏览器版（eda.isClient=false）。`);
+				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `system API ${className} is desktop-only; running in the browser edition (eda.isClient=false).`);
 			}
-			throw new ToolError('CLASS_NOT_FOUND', `eda 上不存在类 ${className}（可用 eda_api_search 检索类型名）`);
+			throw new ToolError('CLASS_NOT_FOUND', `class ${className} does not exist on eda (search type names with eda_api({ query }))`);
 		}
 		const target = this.eda[property];
 		const fn = target?.[method];
 		if (typeof fn !== 'function') {
 			if (!this.isClient() && /^sys_/i.test(String(className || ''))) {
-				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `系统接口 ${className}.${method} 仅在桌面客户端可用；当前运行在浏览器版（eda.isClient=false）。`);
+				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `system API ${className}.${method} is desktop-only; running in the browser edition (eda.isClient=false).`);
 			}
-			throw new ToolError('METHOD_NOT_FOUND', `${property} 上不存在方法 ${method}（可用 eda_api({ className }) 查看方法列表）`);
+			throw new ToolError('METHOD_NOT_FOUND', `method ${method} does not exist on ${property} (list methods with eda_api({ className }))`);
 		}
 		// 基本参数校验：以 sys_Help 的必填参数为准（文档不可用时跳过）
 		const typeName = Object.keys(docs.classToProperty).find(key => docs.classToProperty[key] === property) || (/^[A-Z]+_/.test(String(className)) ? String(className) : '');
 		if (typeName) {
 			const required = await docs.requiredParams(typeName, method);
 			if (required && args.length < required.required) {
-				throw new ToolError('BAD_ARGS', `参数不足：${property}.${method} 需要至少 ${required.required} 个参数（${required.names.join(', ')}），实际 ${args.length} 个`);
+				throw new ToolError('BAD_ARGS', `insufficient args: ${property}.${method} needs at least ${required.required} parameters (${required.names.join(', ')}), got ${args.length}`);
 			}
 		}
 		return await fn.apply(target, args);
