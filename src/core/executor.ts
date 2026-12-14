@@ -263,7 +263,7 @@ export class EdaExecutor {
 				return this.deps.docs.methodInfo(args.className, args.methodName, namespace);
 			}
 			case 'eda_call':
-				return this.call(args.class, args.method, Array.isArray(args.args) ? args.args : []);
+				return this.call(args.className, args.method, Array.isArray(args.args) ? args.args : []);
 			case 'eda_batch': {
 				const calls = Array.isArray(args.calls) ? args.calls : [];
 				const stopOnError = args.stopOnError !== false;
@@ -271,7 +271,7 @@ export class EdaExecutor {
 				for (let index = 0; index < calls.length; index++) {
 					const call = calls[index];
 					try {
-						results.push({ index, ok: true, value: toPlain(await this.call(call.class, call.method, Array.isArray(call.args) ? call.args : [])) });
+						results.push({ index, ok: true, value: toPlain(await this.call(call.className, call.method, Array.isArray(call.args) ? call.args : [])) });
 					}
 					catch (error) {
 						results.push({ index, ok: false, error: String((error as any)?.message || error) });
@@ -291,7 +291,7 @@ export class EdaExecutor {
 				if (!this.isClient()) {
 					throw new ToolError('UNSUPPORTED_IN_BROWSER', '在线浏览器版没有桌面文件系统接口；请用 eda_script 返回 base64，由 Agent 自己写盘。');
 				}
-				const raw = await this.call(args.class, args.method, Array.isArray(args.args) ? args.args : []);
+				const raw = await this.call(args.className, args.method, Array.isArray(args.args) ? args.args : []);
 				const saved = toSaveFile(raw, args.fileName, args.method);
 				const target = typeof args.path === 'string' ? args.path.trim() : '';
 				if (target) {

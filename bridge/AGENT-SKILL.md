@@ -180,6 +180,20 @@ Source API 是版本能力，v4.1+ 浏览器同样可用。先看下表，再按
 - **查当前版本是否存在**：`eda_api` 返回 `error` / `hint` 即没有，按 1.1 表降级，不要重复调用
 - **批量 / 脚本**：`eda_batch` / `eda_script` 内每一步同样先查，不能因为批量跳过
 
+**调用参数**：`eda_call` / `eda_batch` / `eda_save_file` 都用 `className`（不是 `class`）。
+
+`eda_call`：
+
+```json
+{ "className": "dmt_Team", "method": "getAllTeamsInfo", "args": [], "intent": "获取团队列表" }
+```
+
+`eda_batch`：
+
+```json
+{ "calls": [{ "className": "dmt_Team", "method": "getAllTeamsInfo", "args": [] }], "intent": "获取团队列表" }
+```
+
 ### 3.2 工程与文档
 
 **打开文档**：传图页 UUID，不是文档 UUID。

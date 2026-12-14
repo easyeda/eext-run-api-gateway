@@ -196,6 +196,8 @@ The settings page generates ready-to-copy JSON.
 | `eda_save_file` | Call a file-returning API; pass `path` to write into the workspace, omit it to open the save dialog |
 | `eda_task_status` | Query task state |
 
+`eda_call` / `eda_batch` / `eda_save_file` all use `className` for the class parameter.
+
 The API index usually needs no manual work: when the runtime starts after opening the bridge, it compares
 the current EDA version with the existing index and rebuilds/uploads it in the background when the versions
 differ (including downgrading the EDA client). An index newer than the current EDA is never used.
