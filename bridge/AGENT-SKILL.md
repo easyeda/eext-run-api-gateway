@@ -10,6 +10,12 @@ description: >-
 
 # Run API Gateway
 
+> **开工前必读：先读 API 索引，再按版本选择 API。**
+> 本 Skill 的 API 建议以 **EDA 4.1.x** 为主；**3.2.x 缺少大量 4.1 API（尤其 `sch_Source*`、
+> `waitFor*`）**。每次任务先 `eda_context` 读 `eda.version`，再用 `eda_api_search` /
+> `eda_api_class` 确认当前版本是否真的有该 API；不存在就用画布 API 或旧接口，
+> 不要直接照搬下面的示例。
+
 用 MCP 操作嘉立创EDA专业版。先确保 `eda_*` 工具已注册，再按「标准工作循环」执行。
 
 ## 0. 唤起与连接
@@ -20,8 +26,10 @@ description: >-
 2. 调用 `eda_context`，确认工程、文档和连接状态。
 3. 如果返回 `EDA_OFFLINE` 或连接失败：
    - 先确认 `eda_*` 已注册为 MCP 工具；
-   - 让用户点顶部菜单 **Run API Gateway → 开启桥接...**（或「设置...」）；
-   - 保持状态面板打开或最小化，关闭会断开连接；
+   - **先看扩展状态面板**：显示「已连接」时不要刷新页面、重启网关或让用户重连，
+     按 4.14 检查手动 HTTP 调用是否混入了扩展通道头；
+   - 只有面板确实显示未连接时，才让用户点顶部菜单 **Run API Gateway → 开启桥接...**
+     （或「设置...」），并保持状态面板打开或最小化；
    - 再重试。
 4. 不要使用旧版 `easyeda-api` 技能的 WebSocket 桥接（49620-49629）或 `/execute`。
    如果用户同时安装了 `easyeda-api`，先询问是否移除或禁用。
@@ -61,17 +69,77 @@ Header:     Authorization: Bearer <token>
 - 客户端支持工具白名单 / 自动批准时，把 `eda_*` 加入。
 - 客户端不能持久保存 MCP 配置：告诉用户如何添加，不要每次任务临时拼调用。
 
+**兜底：手动 HTTP 调用（非首选）**
+
+只有客户端确实无法注册 MCP 工具时才用：
+
+1. 从 `endpoint.json` 取端口，从 `tokens.json` 取 `agent` 令牌。
+2. `POST http://127.0.0.1:<port>/mcp`，Header 只带：
+   - `Authorization: Bearer <agent token>`
+   - `Content-Type: application/json`
+   - `Accept: application/json, text/event-stream`
+   **不要带 `X-Client-Id` / `X-Lease-Id`**：这两个是扩展长轮询通道的头，混用会让请求落到
+   没有 EDA 会话的通道，实测出现“假离线” `EDA_OFFLINE`。
+3. 长 JSON 写入临时文件（如 `tmp/mcp-call.json`），用 `curl --data @tmp/mcp-call.json`
+   避免 shell 转义；每次 `tools/call` 的 `_meta.idempotencyKey` 用唯一值。
+4. 遇到 `EDA_OFFLINE` 先核对扩展面板状态，不要急着让用户刷新页面或重启网关（见 4.14）。
+
+```bash
+# 请求体示例：tmp/mcp-call.json
+# {"jsonrpc":"2.0","id":1,"method":"tools/call",
+#  "params":{"name":"eda_context","arguments":{},
+#            "_meta":{"idempotencyKey":"call-1720000000"}}}
+
+curl -s "http://127.0.0.1:<port>/mcp" \
+  -H "Authorization: Bearer <agent token>" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data @tmp/mcp-call.json
+```
+
 **连接条件**
 
 - EDA 扩展需要用户点菜单打开 Run API Gateway 面板后才会连接；服务进程在跑不等于 EDA 已连接。
 - 只有你无法启动时（找不到 node、没有空闲端口、没有进程/写目录权限），才让用户运行
   `<服务目录>/start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`），并保持窗口打开。
 
+### 1.1 版本与 API 索引（开工前必读）
+
+Skill 里的 API 建议以 **4.1.x** 为主，不同 EDA 版本可用 API 差别很大：
+
+- **3.2.x** 缺少大量 4.1 API，尤其是 `sch_Source*` 和 `waitFor*` 系列。
+- **4.1.x** 才逐步加入 Source API 和等待屏障。
+- 不要因为 Skill 提到某个 API 就直接调用；先确认当前版本存在。
+
+开工顺序：
+
+1. `eda_context` 读 `eda.version`、`runtime`、`privateEdition`。
+2. 用 `eda_api_overview` / `eda_api_search` 找类，用 `eda_api_class` / `eda_api_method`
+   看当前版本是否有该方法。`eda_api_class` 查询的是当前编辑器的实时 API；类不存在或报错，
+   就是该版本没有。
+3. 确认存在后再调用；不存在时按版本降级：
+   - 3.2.x：用画布 API `sch_Primitive*` / `pcb_Primitive*` / `dmt_*` 旧接口；
+   - 4.1.x：才优先 Source API。
+4. `eda_api_search` 返回的 `edaVersion` 如果与 `eda_context.eda.version` 不一致，以
+   `eda_api_class` 的实时结果为准，或等扩展同步索引后再查。
+
+4.1.x 版本门槛：
+
+| 能力 | 起始版本 |
+|---|---|
+| `dmt_Project.waitForReady` / `dmt_EditorControl.waitForDocumentReady` | 4.1.79 |
+| `sch_Source*` 创建 / 更新 | 4.1.83 |
+| `SCH_SourcePin.getGeometry` | 4.1.91 |
+| `sch_SourceDocument.waitForPersistReady` | 4.1.106 |
+| `sch_Document.waitForAllDocsConsistent` | 4.1.118 |
+
+3.2.x 没有上述接口，不要照搬 4.1 示例。
+
 ## 2. 标准工作循环
 
 1. `eda_context`，确认工程和当前文档。
-2. 需要操作画布 / 文档层 API 时，先 `dmt_EditorControl.openDocument(docUuid)` 并
-   `waitForDocumentReady(tabId)`；Source API 不需要打开页面。
+2. 需要操作画布 / 文档层 API 时，先用**图页 UUID** 调 `dmt_EditorControl.openDocument(...)`，
+   再 `waitForDocumentReady(tabId)`；Source API 不需要打开页面。
 3. 用 `eda_api_class` / `eda_api_method` 查清签名，再调用。
 4. 执行：单次用 `eda_call`，多次用 `eda_batch`，结构化调用无法完成时用 `eda_script`。
 5. 使用下面「等待屏障」中对应的一项，不要用固定 sleep。
@@ -82,7 +150,7 @@ Header:     Authorization: Bearer <token>
 
 | 工具 | 用途 |
 |---|---|
-| `eda_context` | 工程、文档、图页、选中对象、EDA 版本、运行模式、能力 |
+| `eda_context` | 工程、文档、图页、选中对象、EDA 版本、runtime（desktop/browser）、能力 |
 | `eda_api_*` | 查 API 总览、搜索、类方法、方法签名 |
 | `eda_call` / `eda_batch` / `eda_script` | 单次调用 / 批量调用 / 执行异步函数体 |
 | `eda_save_file` | 调用返回文件的接口；传 `path` 直接落盘，不传弹保存对话框 |
@@ -100,19 +168,33 @@ Header:     Authorization: Bearer <token>
 - `class` 可用类型名（`DMT_Project`）或运行时属性名（`dmt_Project`）；不确定时先查。
 - 枚举参数必须用枚举成员（如 `EPCB_LayerId.TOP`），不要猜数字。
 
-### 3.2 原理图优先用 Source API
+### 3.2 原理图优先用 Source API（桌面客户端）
 
 原理图批量修改优先 Source API：快、不渲染、不依赖打开的页面。
 
 - `sch_SourcePrimitiveComponent.add/update/remove`、`sch_SourcePrimitiveWire.add`、
   `sch_SourcePin.getGeometry` 写入快、不逐次渲染、不吸附或合并线。
+- **版本门槛**：`sch_Source*` 从 4.1.83 起才逐步可用；3.2.x 没有。开工前先用
+  `eda_api_class('SCH_SourcePrimitiveComponent')` 确认，不存在或报错就用画布
+  `sch_Primitive*`，不要硬调。
+- **浏览器版 / 私有化部署慎用**：私有化浏览器版（实测 3.2.216）调用
+  `sch_SourcePin.getGeometry`、`sch_SourcePrimitiveComponent.get` 可能直接
+  `TASK_TIMEOUT`，随后扩展变成 `EDA_OFFLINE`。浏览器版改用画布 API：
+  `sch_PrimitiveComponent.getAllPinsByPrimitiveId(primitiveId)` 读取引脚，
+  一次只读一个器件，不要在长脚本里批量读十几个器件。
 - Source API 不依赖“当前打开页面”；每次调用显式传 `projectId` / `schematicName` / `pageName`。
 - 放置前先查系统库：`lib_LibrariesList.getSystemLibraryUuid()`，再用
   `lib_Device.search()` / `getByLcscIds()` 找器件；用返回的 `libraryUuid` / `name` 放置。
 - 放置前用 `LIB_Symbol.getGeometry` 读符号几何；`x` / `y` 是器件锚点，不是体中心。
-  放置后再用 `SCH_SourcePin.getGeometry` 校验。
+  放置后 4.1.x 用 `SCH_SourcePin.getGeometry` 校验；3.2.x 用
+  `sch_PrimitiveComponent.getAllPinsByPrimitiveId` 校验。
 - 连线端点必须来自 `getGeometry()`，不要自己计算引脚坐标；线段只能水平或垂直；
   只有引脚是线段端点时才连接，交叉线不算连接；T 接先拆线。
+- **不同网络的导线端点不能重合**：两条线端点相碰会把两个网络合并（实测把 VCC_5V 和
+  USB1_VBUS 短成一个网络），布线时要留出间距。
+- 写完导线后必须读网表核对：`sch_Netlist.getNetlist('Protel2')` 或
+  `sch_ManufactureData.getNetlistFile(...)`，逐引脚确认网络；`ok:true` 只代表写入成功，
+  不代表连接正确。
 - Source 返回 `ok:true` 只表示写入 Source 数据；网表、DRC、区域查询会异步刷新，
   通常约 1 秒后再读，不要把旧快照当失败。
 - 批量写入后统一等待一次，不要每次小写入都等待。
@@ -133,6 +215,10 @@ Header:     Authorization: Bearer <token>
 - `waitForAllDocsConsistent` 只在原理图编辑器激活时可用；PCB 激活时返回
   `ok:false, timeout:false`，表示“不可用”，不是超时。
 - 非阻塞查看用 `getPersistState({ projectId })`：`pendingDocs` 为空且 `pendingManifest=false` 表示空闲。
+- **浏览器版** `waitForDocumentReady` 可能超时；超时后改用 `eda_context` 确认当前文档 / 图页，
+  不要连续重试或重启网关。
+- 上表除 `waitForDocumentReady` 外均为 4.1.x 接口；3.2.x 没有，不要硬调，改用画布 API 后
+  直接读结果 / DRC / 网表验证。
 - 超时类错误可提高 `timeoutMs` 重试。
 
 ### 3.4 PCB
@@ -141,7 +227,8 @@ PCB 先关联 Board 并打开文档，再用 `pcb_Primitive*` 绘制。
 
 - 先把原理图和 PCB 关联到同一个 Board；打开 PCB 并 `waitForDocumentReady(tabId)` 后，
   再用 `pcb_Document.importChanges(undefined, true)` 导入原理图变更。
-- PCB 绘制优先尝试 `PCB_Source*`（alpha，签名需实际调用验证）；不可用时用 `pcb_Primitive*` 绘制。
+- PCB 绘制优先尝试 `PCB_Source*`（4.1.x alpha，签名需实际调用验证）；3.2.x 或不可用时用
+  `pcb_Primitive*` 绘制。
 - 批量编辑可用 `pcb_Document.beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup`。
 - 自动布线用 `startAutoRouting({ optimization: 2 })`（ULTRA_FAST），拿到 jobId 后轮询
   `getAutoJobStatus`；只有 `completed` 才提交。
@@ -169,6 +256,7 @@ PCB 先关联 Board 并打开文档，再用 `pcb_Primitive*` 绘制。
 大批量分批执行，每步验证。
 
 - 大批量操作按 20–25 个一组，用 `eda_batch` 或 `eda_script`。
+- 写线、改连接后必须读网表逐引脚核对（见 3.2），不能只凭 `ok:true`；端点重合会串网。
 - 长操作先告诉用户；每步检查返回值，完成后调用 `sch_Document.save()` / `pcb_Document.save()`，
   并确认导出的文件存在。
 - `pcb_ManufactureData` / `sch_ManufactureData` 的下单 URL 接口会生成真实订单数据；
@@ -197,7 +285,12 @@ PCB 先关联 Board 并打开文档，再用 `pcb_Primitive*` 绘制。
 
 ### 4.2 浏览器版不能写本地文件系统
 
-- `eda_context.eda.isClient=false`、`capabilities.systemApi=false / saveFile=false` 时即为浏览器版。
+- `eda_context.runtime === "browser"`（等价于 `eda_context.eda.isClient=false`）即为浏览器版；
+  `capabilities.systemApi=false / saveFile=false`。
+- `eda_context.eda.privateEdition === true` 表示私有化部署。私有化部署可能是专属客户端
+  （`runtime=desktop`，仅在线模式）或浏览器版（`runtime=browser`），以 `runtime` 为准。
+- 私有化部署的浏览器版：内网 / 私有 origin 自动允许，直接连接；公网自定义域名的部署首次需要
+  用户在设置里输入服务窗口显示的 6 位配对码，之后令牌会保存，不需要再输入。
 - 不要调用 `sys_FileSystem.saveFile` / `saveFileToFileSystem`；改用 `eda_save_file` /
   `eda_export_file` 并传 `path` 绝对路径。
 
@@ -216,11 +309,15 @@ PCB 先关联 Board 并打开文档，再用 `pcb_Primitive*` 绘制。
   ```
 - `getGerberFile(fileName)` 默认按一键导出返回 zip（mm、4:5、板内实际使用层 + 钻孔层）。
 
-### 4.4 打开 / 激活文档要用 tab id
+### 4.4 openDocument 传图页 UUID，不是文档 UUID
 
-- 打开工程不会自动打开图页；操作画布 / 文档层 API 前，先 `openDocument` 并 `waitForDocumentReady`。
-- `dmt_EditorControl.openDocument(docUuid)` 返回 tab id；`activateDocument` 传这个 tab id，
-  不是 document uuid。
+- `dmt_EditorControl.openDocument(documentUuid)` 的参数名是 `documentUuid`，但实际要传
+  **图页 UUID**：原理图用 `dmt_Schematic.getAllSchematicPagesInfo()[].uuid`，
+  PCB 用 `dmt_Pcb.getAllPcbsInfo()[].uuid`。传 `dmt_SelectControl.getCurrentDocumentInfo().uuid`
+  可能打不开。
+- `openDocument` 返回 tab id；`activateDocument` 传这个 tab id，不是 document uuid。
+- 浏览器版 `waitForDocumentReady` 可能超时；超时后改用 `eda_context` 确认当前文档 / 图页，
+  不要连续重试或重启网关。
 - 跨原理图 / PCB 操作前先激活目标文档，否则 API 作用在错误文档上。
 
 ### 4.5 PCB 导入前确认器件有封装
@@ -283,8 +380,34 @@ PCB 先关联 Board 并打开文档，再用 `pcb_Primitive*` 绘制。
 - 用 4.3 的 base64 方案落盘；布线完成后 `getGerberFile` 的 zip 会新增
   `Drill_PTH_Through_Via.DRL`（过孔钻孔），可用它确认布线已进入制版文件。
 
-### 4.13 桥接是后台进程
+### 4.13 区分网关进程异常与扩展内部异常
 
-- 长时间任务前先确认连接（`/v1/health` 或 `eda_context`）；服务退出时用
-  `node "<服务目录>/bridge.mjs"` 或运行服务目录里的 `start-gateway.bat` 重新拉起。
+先看扩展状态面板和 `/v1/health`，再决定恢复方式，不要一律让用户刷新或重启：
+
+| 现象 | 判断 | 处理 |
+|---|---|---|
+| 面板显示未连接、`/v1/health` 不通、服务窗口已退出 | 网关进程异常 | 重新运行 `node bridge.mjs` 或 `start-gateway.bat`，再让扩展重新连接 |
+| 面板仍显示「已连接」、health 正常，但工具 `TASK_TIMEOUT` / `EDA_OFFLINE`，或报 `undefined.forEach` 等扩展内部错误 | 扩展内部异常（如 `SCH_SelectControlUtil`），网关健康也救不回来 | 浏览器版刷新页面（F5）；桌面客户端重开 EDA 窗口 / 重启客户端。重启网关无效 |
+| 面板已连接，只有手动 HTTP 调用报 `EDA_OFFLINE` | 多半是手动调用混入了扩展通道头 | 按 4.14 去掉 `X-Client-Id` / `X-Lease-Id` |
+
+- 长时间任务前先确认连接（`/v1/health` 或 `eda_context`）。
 - 会话中断可能导致后台进程退出，不要假设它一直在线。
+
+### 4.14 手动 HTTP 调用不要带扩展通道头
+
+- 手动调 `/mcp` 只带 `Authorization: Bearer <agent token>`、`Content-Type`、`Accept`，
+  **不要带 `X-Client-Id` / `X-Lease-Id`**；这些是扩展长轮询通道的头。
+- 实测带上 `X-Client-Id: agent-xxx` 后会返回 `EDA_OFFLINE`，但扩展面板其实一直是已连接；
+  此时不要反复让用户刷新页面、重启网关。
+- 长 JSON 用文件传给 curl（`--data @tmp/call.json`），每次 `tools/call` 带唯一
+  `_meta.idempotencyKey`。
+
+### 4.15 查找工程要先取团队
+
+- `dmt_Project.getAllProjectsUuid()` **无参调用拿不到数据**。
+- 正确顺序：
+  1. `const teams = await eda.dmt_Team.getAllTeamsInfo();`
+  2. `const uuids = await eda.dmt_Project.getAllProjectsUuid(teams[0].uuid);`
+  3. 逐个 `getProjectInfo(uuid)` 按名称匹配。
+- `getAllTeamsInfo()` 返回的 `team.uuid` 是团队路径，不是
+  `getCurrentProjectInfo().teamUuid` 的哈希值。

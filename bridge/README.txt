@@ -21,12 +21,13 @@ Agent 客户端自己控制。
 只有 Agent 无法自动启动服务时才处理：
 - Windows：双击 start-gateway.bat；首次运行会自动下载便携版 Node，窗口保持打开；
 - macOS / Linux：先安装 Node.js 20 或更高版本，再运行 sh start-gateway.sh；
-- 窗口会显示 MCP 地址、令牌和 stdio 命令；config.json 里 autoPair=false 时还会显示配对码。
+- 窗口会显示 MCP 地址、令牌、配对码和 stdio 命令；配对码每 10 分钟轮换。
 
 在 EDA 里
 ---------
 1. 打开 Run API Gateway → 设置（或「开启桥接...」）。
-2. 默认 autoPair=true，打开面板后扩展会自动接入，不需要配对码。
+2. 默认 autoPair=true，本机、公有 EDA 域名和内网来源会自动接入；公网自定义域名的私有化
+   浏览器版首次需要在设置里输入窗口显示的配对码。
 3. 未连接时「接入 Agent」显示自助安装提示词；已连接时显示就绪状态，可展开「查看 MCP 配置」。
 
 连接生命周期
@@ -95,3 +96,5 @@ README.txt              本说明（English: README.en.txt）
   写操作确认，并在重要工程上先备份。
 - 在线浏览器版没有桌面客户端的系统级接口（如 sys_FileSystem、sys_Window）。
   调用不可用接口会返回 API_UNAVAILABLE_IN_BROWSER；保存文件请改用 eda_export_file。
+- 私有化 / 内网部署的浏览器版：桥接会自动允许 localhost、内网 IP、单标签主机名和内网域名，
+  直接连接；公网自定义域名的部署首次需要在设置里输入服务窗口显示的 6 位配对码，之后自动重连。

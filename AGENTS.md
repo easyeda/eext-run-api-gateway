@@ -87,8 +87,10 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 
 **`sys_*` 完全放开**：不保留类级黑名单。桌面客户端可以调用任何 `sys_*` 接口。
 
-**浏览器版能力声明**：在线浏览器版没有桌面客户端的系统级接口。`eda_context` 返回
-`eda.isClient` 与 `eda.capabilities.systemApi` / `capabilities.saveFile`（运行时探测）。
+**浏览器版能力声明**：在线浏览器版没有桌面客户端的系统级接口。`eda_context` 返回顶层
+`runtime`（`desktop` / `browser`），以及 `eda.isWeb` / `eda.isClient` / `eda.privateEdition`
+与 `eda.capabilities.systemApi` / `capabilities.saveFile`（运行时探测）。私有化部署可能是
+专属客户端（`runtime=desktop`，仅在线模式）或浏览器版（`runtime=browser`）。
 执行器在浏览器版调用不可用的 `sys_*` 时返回 `API_UNAVAILABLE_IN_BROWSER`；
 `eda_save_file` 返回 `UNSUPPORTED_IN_BROWSER`，提示改用 `eda_export_file`。
 这不是权限限制，是运行时能力差异。
@@ -209,7 +211,9 @@ Node 20 下 `ts-node ./build/version.ts` 会报 `ERR_UNKNOWN_FILE_EXTENSION`。
 - 桥接服务只监听 `127.0.0.1`；非本机监听必须在 `config.json` 显式 `allowRemote: true`。
 - 除 `GET /v1/health`、`POST /v1/pair` 外所有接口都要 Bearer 令牌；校验 `Host` 头防 DNS 重绑定。
 - 配对码 6 位、10 分钟轮换、失败限流；默认 `autoPair: true` 时不使用配对码，任何本机客户端都可以用 `name: easyeda-gateway` 自动换取 panel token。需要更严格的本地隔离时，把 `config.json` 的 `autoPair` 设为 `false`。
-- 浏览器版跨域：只接受 `lceda.cn`、`easyeda.com`、`oshwhub.com` 及其 https 子域。
+- 浏览器版跨域：公有云只接受 `lceda.cn`、`easyeda.com`、`oshwhub.com` 及其 https 子域；
+  localhost、内网 IP、单标签主机名和内网域名后缀（私有化部署）自动允许。公网自定义域名的
+  私有化部署不自动配对，首次必须输入服务窗口的配对码。
 - 插件与桥接服务都不保存模型密钥。
 - **桥接不做审批、不做权限模式、不保留 `sys_*` 黑名单**：拿到 MCP 令牌的 Agent 可以执行全部 EDA 接口。
   这是产品决定；文档和设置页必须明确提示用户在 Agent 客户端里开启写操作确认。

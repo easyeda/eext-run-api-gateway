@@ -10,7 +10,8 @@
  *
  * 安全：只监听 127.0.0.1；除 /v1/health、/v1/pair 外都需要 Bearer 令牌；
  *       校验 Host 头防 DNS 重绑定；配对码 6 位、10 分钟轮换、失败限流；
- *       浏览器版网页跨域访问时校验 Origin（config.cors 与 config.corsSuffixes）。
+ *       浏览器版跨域回显任意 http(s) 来源；未信任来源（公网自定义域名）必须输入配对码，
+ *       不能免配对码自动接入。
  *
  * 用法：
  *   node bridge.mjs [--port N] [--host 127.0.0.1]
@@ -329,9 +330,14 @@ function copyToClipboard(text) {
 	}
 }
 
-function pair(code, clientInfo) {
+function pair(code, clientInfo, origin = '') {
 	const t = now();
-	const auto = config.autoPair && clientInfo?.name === 'easyeda-gateway' && (!code || code === 'auto');
+	// 公网自定义域名等未信任来源：不能免配对码自动接入，必须输入服务窗口的配对码
+	const trustedOrigin = !origin || isOriginTrusted(origin);
+	if (!trustedOrigin && (!code || code === 'auto')) {
+		throw new HttpError(403, 'PAIR_CODE_REQUIRED', '当前站点需要输入服务窗口显示的配对码');
+	}
+	const auto = config.autoPair && trustedOrigin && clientInfo?.name === 'easyeda-gateway' && (!code || code === 'auto');
 	if (!auto) {
 		pairFails = pairFails.filter(ts => t - ts < 10 * 60 * 1000);
 		if (t < pairLockedUntil) {
@@ -364,9 +370,36 @@ function pair(code, clientInfo) {
 
 /**
  * 浏览器版：网页（https://pro.lceda.cn 等）与本服务不同源，浏览器会先发 OPTIONS 预检，
- * 之后每个请求都要带 Access-Control-Allow-Origin。允许的来源 =
- * config.cors 精确匹配 + config.corsSuffixes 下的任意 https 子域。
+ * 之后每个请求都要带 Access-Control-Allow-Origin。
+ *
+ * 允许的来源：
+ * - config.cors 精确匹配；
+ * - config.corsSuffixes 下的任意 https 子域（公有云版）；
+ * - 私有化 / 内网部署：localhost、内网 IP、单标签主机名、内网域名后缀自动允许，无需配置。
  */
+const PRIVATE_HOST_SUFFIXES = ['.local', '.lan', '.internal', '.intranet', '.corp', '.home', '.localdomain'];
+
+function isPrivateHost(host) {
+	const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+	if (!h) {
+		return false;
+	}
+	if (h === 'localhost' || h.endsWith('.localhost')) {
+		return true;
+	}
+	if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(?:1[6-9]|2\d|3[01])\./.test(h)) {
+		return true;
+	}
+	if (h === '::1' || /^f[cd][0-9a-f]{0,2}:/i.test(h) || /^fe80:/i.test(h)) {
+		return true;
+	}
+	// 单标签主机名（如 http://eda/）通常是内网部署
+	if (!h.includes('.')) {
+		return true;
+	}
+	return PRIVATE_HOST_SUFFIXES.some(suffix => h.endsWith(suffix));
+}
+
 function originAllowed(origin) {
 	if (!origin || typeof origin !== 'string') {
 		return false;
@@ -374,18 +407,29 @@ function originAllowed(origin) {
 	if (config.cors.includes(origin)) {
 		return true;
 	}
-	if (!/^https:\/\//i.test(origin)) {
-		return false;
-	}
-	let host;
+	let url;
 	try {
-		host = new URL(origin).hostname.toLowerCase();
+		url = new URL(origin);
 	}
 	catch {
 		return false;
 	}
-	const suffixes = Array.isArray(config.corsSuffixes) ? config.corsSuffixes : [];
-	return suffixes.some(suffix => host === String(suffix).toLowerCase() || host.endsWith(`.${String(suffix).toLowerCase()}`));
+	if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+		return false;
+	}
+	const host = url.hostname.toLowerCase();
+	if (url.protocol === 'https:') {
+		const suffixes = Array.isArray(config.corsSuffixes) ? config.corsSuffixes : [];
+		if (suffixes.some(suffix => host === String(suffix).toLowerCase() || host.endsWith(`.${String(suffix).toLowerCase()}`))) {
+			return true;
+		}
+	}
+	return isPrivateHost(host);
+}
+
+/** 是否信任该来源：无 Origin（本机进程）或已识别为公有云 / 私有化 / 内网来源 */
+function isOriginTrusted(origin) {
+	return !origin || originAllowed(origin);
 }
 
 function corsHeaders(req) {
@@ -397,7 +441,9 @@ function corsHeaders(req) {
 		'Access-Control-Expose-Headers': 'Mcp-Session-Id',
 		'Vary': 'Origin',
 	};
-	if (originAllowed(origin)) {
+	// CORS 对任何 http(s) 来源回显，保证公网自定义域名的私有化部署也能发起配对；
+	// 未信任来源不能免配对码自动接入（见 pair），MCP 仍只接受受信任来源。
+	if (origin && /^https?:\/\//i.test(origin)) {
 		headers['Access-Control-Allow-Origin'] = origin;
 		headers['Access-Control-Allow-Credentials'] = 'true';
 	}
@@ -786,7 +832,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: 
 const WRITE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
 const MCP_TOOLS = [
-	{ name: 'eda_context', description: '获取当前 EDA 上下文：工程、文档、图页、选中对象、EDA 版本、客户端/浏览器模式与系统接口能力。任何操作前先调用。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: READ_ONLY },
+	{ name: 'eda_context', description: '获取当前 EDA 上下文：runtime（desktop/browser）、工程、文档、图页、选中对象、EDA 版本与系统接口能力。任何操作前先调用。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: READ_ONLY },
 	{ name: 'eda_api_overview', description: '列出命名空间下的类型总览（名称与说明）；namespace 省略时返回 eda 命名空间。', inputSchema: { type: 'object', properties: { namespace: { type: 'string', enum: ['eda', 'format', 'external'], description: '默认 eda' } }, additionalProperties: false }, annotations: READ_ONLY },
 	{ name: 'eda_api_search', description: '按关键字检索 EDA API 的类型与方法（本地索引，来自当前 EDA 版本的 sys_Help 快照）。', inputSchema: { type: 'object', properties: { query: { type: 'string', description: '关键字，如 网表、netlist、place' }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, required: ['query'], additionalProperties: false }, annotations: READ_ONLY },
 	{ name: 'eda_api_class', description: '查询某个类的说明、方法列表与运行时属性名（callPath）。className 必须是类型名（如 LIB_Device），不是 lib_Device。', inputSchema: { type: 'object', properties: { className: { type: 'string' }, namespace: { type: 'string', enum: ['eda', 'format', 'external'] } }, required: ['className'], additionalProperties: false }, annotations: READ_ONLY },
@@ -801,9 +847,17 @@ const MCP_TOOLS = [
 ];
 
 const SERVER_INSTRUCTIONS = `你是通过 MCP 操作嘉立创EDA专业版的 Agent。
-- 任何操作前先调用 eda_context，确认当前工程、文档、图页和运行模式。
+- 任何操作前先调用 eda_context，确认当前工程、文档、图页和 runtime。
+- 先读 eda_context.eda.version，再用 eda_api_search / eda_api_class 确认当前版本有该 API；3.2.x 没有 sch_Source* / waitFor* 等 4.1 API，不要照搬示例，改用画布 API。
+- eda_context.runtime 为 "browser" 表示连接的是在线浏览器版，不是桌面客户端；此时没有 sys_* 等系统级接口，需要保存文件时改用 eda_export_file。
+- eda_context.eda.privateEdition 为 true 表示私有化部署；私有化部署可能是专属客户端（runtime=desktop）或浏览器版（runtime=browser），以 runtime 为准。私有化/内网浏览器版自动允许 origin；公网自定义域名的私有化部署首次需要用户输入服务窗口的配对码。
+- 不要根据 mode 猜测运行环境，以 runtime / eda.isClient 为准（isClient=false 即浏览器版）。
 - 所有 eda_* 调用都会直接执行，EDA 侧没有审批、没有权限模式；请在你自己的客户端里做好写操作确认。
-- 在线浏览器版（eda_context.eda.isClient=false）没有桌面客户端的系统级接口（如 sys_FileSystem、sys_Window 等）。调用不可用接口会返回 API_UNAVAILABLE_IN_BROWSER；需要保存文件时改用 eda_export_file。
+- 浏览器版 / 私有化部署优先用画布 API；sch_Source* 在部分浏览器版会 TASK_TIMEOUT 并导致 EDA_OFFLINE。
+- 写线后必须用 sch_Netlist.getNetlist 逐引脚核对网络；ok:true 不代表连接正确，不同网络的导线端点重合会串网。
+- openDocument 传图页 UUID，不是文档 UUID；waitForDocumentReady 超时后用 eda_context 确认。
+- 手动 HTTP 调 /mcp 只带 Bearer + 唯一 idempotency key，不要带 X-Client-Id / X-Lease-Id；EDA_OFFLINE 先核对扩展面板状态。
+- 面板已连接但出现 undefined.forEach 等扩展内部异常时，刷新浏览器页面 / 重开客户端；只有网关进程退出才重启服务。
 - 写文件时优先用用户工作区的绝对路径：eda_save_file / eda_export_file 传 path；用户没指定位置时才用默认导出目录或保存对话框。
 - 调用未知结果时先用 eda_task_status 查询，不要直接重试，避免重复操作。`;
 
@@ -927,7 +981,13 @@ async function handleMcp(req, res) {
 		switch (item.method) {
 			case 'initialize': {
 				noteMcpClient(item.params?.clientInfo?.name || client);
-				return reply(item.id, { protocolVersion: item.params?.protocolVersion || '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: SERVICE, version: VERSION }, instructions: SERVER_INSTRUCTIONS });
+				const runtime = consumers()[0]?.context?.runtime;
+				const runtimeNote = runtime === 'browser'
+					? '\n- 当前连接的是在线浏览器版（runtime=browser），没有 sys_* 等桌面系统接口。'
+					: runtime === 'desktop'
+						? '\n- 当前连接的是桌面客户端（runtime=desktop）。'
+						: '';
+				return reply(item.id, { protocolVersion: item.params?.protocolVersion || '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: SERVICE, version: VERSION }, instructions: SERVER_INSTRUCTIONS + runtimeNote });
 			}
 			case 'notifications/initialized':
 			case 'notifications/cancelled':
@@ -1050,7 +1110,7 @@ async function handleRequest(req, res) {
 			return;
 		}
 		if (pathname === '/v1/health') {
-			ok(res, { service: SERVICE, version: VERSION, protocol: PROTOCOL, uptime: Math.round(process.uptime()), port: listenPort, authRequired: true, paired: panelTokens.size > 0, autoPair: !!config.autoPair });
+			ok(res, { service: SERVICE, version: VERSION, protocol: PROTOCOL, uptime: Math.round(process.uptime()), port: listenPort, authRequired: true, paired: panelTokens.size > 0, autoPair: !!config.autoPair && isOriginTrusted(String(req.headers.origin || '')) });
 			return;
 		}
 		if (pathname === '/v1/pair') {
@@ -1058,7 +1118,7 @@ async function handleRequest(req, res) {
 				throw new HttpError(405, 'METHOD_NOT_ALLOWED', '仅支持 POST');
 			}
 			const body = await jsonBody(req);
-			ok(res, pair(body.code, body.clientInfo));
+			ok(res, pair(body.code, body.clientInfo, String(req.headers.origin || '')));
 			return;
 		}
 		requireAuth(req);
@@ -1550,13 +1610,11 @@ async function main() {
 	console.log(`  MCP token    : ${agentToken}`);
 	console.log(`  stdio command: ${stdioCommand}`);
 	if (config.autoPair) {
-		console.log('  Pairing      : auto (no code needed)');
+		console.log(`  Pairing      : auto for local / public EDA / intranet origins`);
 	}
-	else {
-		console.log(`  Pairing code : ${pairCode}${copied ? ' (copied to clipboard)' : ''}`);
-	}
+	console.log(`  Pairing code : ${pairCode}${copied ? ' (copied to clipboard)' : ''}`);
 	console.log(`  Config dir   : ${APP_DIR}`);
-	console.log('  In EasyEDA open Run API Gateway; it connects automatically (enter the code only if autoPair=false).');
+	console.log('  In EasyEDA open Run API Gateway; enter the pairing code only for an unrecognized public custom domain.');
 	console.log('  Press Ctrl+C to stop the service.');
 	console.log('============================================================');
 	log('info', `bridge started on ${config.host}:${listenPort}`, { pid: process.pid });

@@ -22,13 +22,13 @@ Manual fallback
 Only step in when the agent cannot start the service:
 - Windows: double-click start-gateway.bat; it downloads a portable Node on first use. Keep the window open;
 - macOS / Linux: install Node.js 20 or newer, then run sh start-gateway.sh;
-- The window prints the MCP URL, token, and stdio command; when config.json has autoPair=false it also
-  prints the pairing code.
+- The window prints the MCP URL, token, pairing code, and stdio command; the code rotates every 10 minutes.
 
 In EDA
 ------
 1. Open Run API Gateway -> Settings (or "Open Run API Gateway...").
-2. autoPair=true is the default, so the extension connects automatically after the panel opens; no code is needed.
+2. autoPair=true is the default: local, public EDA domains and intranet origins connect automatically;
+   a private-deployment browser edition on a public custom domain needs the pairing code the first time.
 3. When disconnected, "Connect an agent" shows the self-install prompt; when connected, it shows the
    ready state with a collapsible "Show MCP config".
 
@@ -101,3 +101,6 @@ Security
   confirmations in your agent client and back up important projects.
 - The online browser edition has no desktop system APIs (sys_FileSystem, sys_Window, ...).
   Calls return API_UNAVAILABLE_IN_BROWSER; use eda_export_file to save files instead.
+- Private/intranet browser deployments: the bridge automatically allows localhost, private IPs,
+  single-label hostnames and intranet domains. Public custom-domain deployments require the 6-digit
+  pairing code from the service window the first time; the token is then stored for reconnects.

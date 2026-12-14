@@ -129,6 +129,11 @@ function capabilities(eda: any, isClient: boolean): ContextSnapshot['eda']['capa
 export async function collectContext(eda: any): Promise<ContextSnapshot> {
 	const version = await attempt(() => eda.sys_Environment.getEditorCurrentVersion(), '');
 	const isClient = await attempt(() => eda.sys_Environment.isClient(), false);
+	const isWeb = await attempt(() => eda.sys_Environment.isWeb(), !isClient);
+	const privateEdition = await attempt(() => eda.sys_Environment.isProPrivateEdition(), false);
+	const isJlc = await attempt(() => eda.sys_Environment.isJLCEDAProEdition(), false);
+	const isInternational = await attempt(() => eda.sys_Environment.isEasyEDAProEdition(), false);
+	const edition = isJlc ? 'jlc' : isInternational ? 'easyeda' : 'unknown';
 	const document = await attempt(() => eda.dmt_SelectControl.getCurrentDocumentInfo(), null as any);
 	const docType = document ? Number(document.documentType) : Number.NaN;
 	// 主页 / 空白页没有打开工程，调用 getCurrentProjectInfo 会抛 “Get an illegal project!”
@@ -153,7 +158,8 @@ export async function collectContext(eda: any): Promise<ContextSnapshot> {
 	}
 	const docInfo = DOC_TYPES[docType];
 	return {
-		eda: { version, isClient, mode: mode(eda), capabilities: capabilities(eda, isClient) },
+		runtime: isClient ? 'desktop' : 'browser',
+		eda: { version, isClient, isWeb, privateEdition, edition, mode: mode(eda), capabilities: capabilities(eda, isClient) },
 		project: project ? { uuid: project.uuid, name: project.name, friendlyName: project.friendlyName } : null,
 		// 没有打开文档（主页 / 空白页）时按「主页」分组
 		document: document ? { uuid: document.uuid, name: documentName, type: docInfo ? docInfo[0] : 'unknown', category: docInfo ? docInfo[1] : 'home' } : null,

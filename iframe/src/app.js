@@ -54,6 +54,7 @@
 	// 服务端错误码 → 本地文案；没有映射时回退到 error.message。
 	const ERROR_TEXT = {
 		PAIR_CODE_INVALID: 'pairCodeInvalid',
+		PAIR_CODE_REQUIRED: 'pairCodeRequired',
 		RATE_LIMITED: 'rateLimited',
 		UNAUTHORIZED: 'unauthorizedPair',
 		EDA_OFFLINE: 'edaOffline',

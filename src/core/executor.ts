@@ -246,8 +246,13 @@ export class EdaExecutor {
 	private async execute(task: Task): Promise<any> {
 		const args = task.args || {};
 		switch (task.name) {
-			case 'eda_context':
-				return collectContext(this.eda);
+			case 'eda_context': {
+				const context = await collectContext(this.eda);
+				if (context.runtime === 'browser') {
+					context.note = 'Browser edition: desktop system APIs (sys_*) are unavailable; use eda_export_file instead of eda_save_file.';
+				}
+				return context;
+			}
 			case 'eda_api_overview':
 				return this.deps.docs.namespaceOverview(args.namespace || 'eda');
 			case 'eda_api_class':

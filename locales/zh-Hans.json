@@ -162,5 +162,6 @@
 	"unauthorizedPair": "令牌缺失或失效，请重新配对",
 	"edaOffline": "没有在线的 EDA 扩展：请启动本地服务并在扩展里完成配对",
 	"exportNotFound": "文件不存在",
-	"clientBusy": "另一宿主正在消费任务"
+	"clientBusy": "另一宿主正在消费任务",
+	"pairCodeRequired": "当前站点需要输入服务窗口显示的配对码"
 }

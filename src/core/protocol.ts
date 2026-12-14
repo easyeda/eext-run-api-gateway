@@ -61,9 +61,17 @@ export const DEFAULT_CONNECTION: ConnectionConfig = {
 export type ConnectionState = 'unconfigured' | 'disconnected' | 'detecting' | 'pairing' | 'connected' | 'reconnecting' | 'failed';
 
 export interface ContextSnapshot {
+	/** 当前 EDA 运行环境：桌面客户端或在线浏览器版 */
+	runtime: 'desktop' | 'browser';
 	eda: {
 		version: string;
 		isClient: boolean;
+		/** 浏览器环境（含私有化部署的网页版） */
+		isWeb: boolean;
+		/** 私有化部署版本 */
+		privateEdition: boolean;
+		/** 发行版本：嘉立创 / 国际版 / 未知 */
+		edition: 'jlc' | 'easyeda' | 'unknown';
 		mode: string;
 		theme?: string;
 		/** 桌面客户端才有完整的系统级接口 */
@@ -76,6 +84,8 @@ export interface ContextSnapshot {
 	document: { uuid?: string; name?: string; type?: string; category?: DocCategory } | null;
 	page: { uuid?: string; name?: string } | null;
 	selection: Array<{ id?: string; name?: string; type?: string; designator?: string; net?: string; pin?: string }>;
+	/** 浏览器版等能力差异的补充说明 */
+	note?: string;
 	capturedAt: number;
 }
 
