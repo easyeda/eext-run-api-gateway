@@ -1,4 +1,4 @@
-# 2.0.0 2026.12.12
+# 2.0.0 - 2026.12.15
 
 ## 中文
 
@@ -10,8 +10,7 @@
 4. 完整覆盖旧版功能，提供 13 个mcp工具
 5. 自带SKILL，agent安装时自动安装，无需旧版大量skill文档，agent按需查询api
 6. 增加弹窗界面和设置
-7. dev打包不再修改本地版本文件，临时版本只写入构建产物
-8. 修复库搜索返回幽灵器件、自动布线静默 0 导线、命令组遗留阻断与覆铜假违规；语义工具不再伪成功
+
 
 ## English
 
@@ -25,10 +24,7 @@ agent by following the guide.
 5. Bundled skill; the agent installs it automatically and queries the API on demand, so the large
    legacy skill docs are no longer needed.
 6. Added the settings window and UI.
-7. Dev builds no longer modify local version files; the temporary version goes into the package only.
-8. Fixed phantom library search hits, auto-routing silently producing no tracks, lingering command
-   groups blocking later writes, and false DRC violations from stale copper; semantic tools no
-   longer report a hollow success.
+
 
 
 # 1.0.X 旧版本记录 / Legacy releases
