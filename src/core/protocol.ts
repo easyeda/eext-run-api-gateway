@@ -131,9 +131,6 @@ export interface RuntimeStatus {
 		document: { name?: string } | null;
 		page: { name?: string } | null;
 	} | null;
-	/** 最近一次调用 MCP 的 Agent 名称 */
-	agent?: string | null;
-	agents?: Array<{ name: string; lastSeen: number; requests: number }>;
 	clients: Array<{ clientId: string; online: boolean; lastSeen: number; eda: any; project: string | null; page: string | null }>;
 	tasks: { queued: number; dispatched: number; claimed: number; running: number; total: number };
 }

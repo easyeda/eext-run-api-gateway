@@ -119,8 +119,7 @@
 	function statusInfo() {
 		const state = control?.state || 'disconnected';
 		if (state === 'connected') {
-			const agent = control?.status?.agent;
-			return { text: agent ? `${t('statusConnected')} · ${agent}` : t('statusConnected'), cls: 'ok' };
+			return { text: t('statusConnected'), cls: 'ok' };
 		}
 		if (state === 'detecting') {
 			return { text: t('statusDetecting'), cls: 'warn' };
@@ -820,7 +819,7 @@
 	/* ------------------------------ 启动 ------------------------------ */
 
 	function mainSignature() {
-		return [control.state, control.stateDetail, control.client.base, control.status?.agent, S.status?.consumer?.project?.name, S.status?.consumer?.page?.name].join('|');
+		return [control.state, control.stateDetail, control.client.base, S.status?.consumer?.project?.name, S.status?.consumer?.page?.name].join('|');
 	}
 
 	async function detectLanguage() {

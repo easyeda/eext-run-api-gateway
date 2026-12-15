@@ -107,7 +107,7 @@ action 命名统一 `动词_名词`（如 `get_snapshot` / `add_pour` / `route_t
 - HTTP MCP：`http://127.0.0.1:<port>/mcp` + `Authorization: Bearer <agentToken>`；
 - stdio 转发：`node bridge.mjs --mcp-stdio`，读取 `endpoint.json` 的真实端口，把 JSON-RPC 转发给主服务。
 客户端名称取 User-Agent 已知产品名 > MCP `initialize` 的 `clientInfo.name` > `X-Bridge-Client` 头（stdio 转发器会把 clientInfo.name 回填到该头），
-用于日志与状态面板展示，不参与权限判断；已知产品名名单在 `config.json` 的 `agentNames`（小写子串匹配，用户配置整表替换默认值）。
+只用于日志，不参与权限判断，也不在状态面板展示；已知产品名名单在 `config.json` 的 `agentNames`（小写子串匹配，用户配置整表替换默认值）。
 `GET /v1/mcp/config` 给设置面板返回 URL / token / stdio 命令。
 
 服务包里附带 `AGENT-SETUP.md` 和 `AGENT-SKILL.md`。
@@ -146,7 +146,7 @@ macOS/Linux `~/.config/easyeda-gateway`（可用 `EASYEDA_GATEWAY_HOME` 覆盖�
 ```shell
 npm install
 npm run build           # 使用 extension.json 的正式版本打包，不修改版本文件
-npm run build:dev       # 临时版本 <version>-<MMDDHHmm> → 生成资源 → esbuild → 打包，结束后还原
+npm run build:dev       # 临时版本 <version>-<MMDDHHmm> 只写入构建产物，本地版本文件不改
 npm run debug           # 联调：本地 ws://localhost:59394 推送 eext；不递增版本
 npm run lint            # eslint（antfu 配置）；npm run fix 自动修复
 npm run index:generate  # 重新生成 src/assets/api-index.json（需桌面客户端运行、扩展已装并开启外部交互）
@@ -155,7 +155,7 @@ npm run update:check    # 检查 SDK 框架文件是否有更新
 ```
 
 `npm run build`：`assets` → `compile` → `packaged`。
-`npm run build:dev`：`version:bump` → `assets` → `compile` → `packaged` → `version:restore`。
+`npm run build:dev`：`version:bump`（临时版本只记录到 `tmp/build-version.txt`）→ `assets` → `compile` → `packaged` → `dev:repack`（把临时版本写进 .eext 内的 extension.json 并重命名产物）。
 
 构建脚本用 `ts-node` 启动，但 `.ts` 的 ESM 加载依赖 Node 内置类型剥离；CI 的 Node 版本固定为 **24**。
 Node 20 下 `ts-node ./build/version.ts` 会报 `ERR_UNKNOWN_FILE_EXTENSION`。
@@ -199,9 +199,11 @@ Node 20 下 `ts-node ./build/version.ts` 会报 `ERR_UNKNOWN_FILE_EXTENSION`。
 - EDA 清单不支持 4 段版本（如 `2.0.0.12141103`），会报「扩展必须拥有 name、version 和
   entry 字段并符合其约定格式」；开发构建使用 3 段正式版本加 `-MMDDHHmm` 后缀。
 - `npm run build` 直接使用 `extension.json` 的正式版本打包，不修改任何版本文件。
-- `npm run build:dev` 临时把版本改成 `<extension.json 的 version>-<MMDDHHmm>`，同步写入
-  `extension.json`、`package.json`、`package-lock.json`，构建结束后还原；仓库里的版本保持维护者
-  填写的正式版本，不会被自动修改。
+- `npm run build:dev` 的临时版本 `<extension.json 的 version>-<MMDDHHmm>` 只出现在构建产物里
+  （.eext 内的 extension.json、iframe 内嵌服务包 bat 的 `__BRIDGE_VER__` 占位符）；
+  本地 `extension.json`、`package.json`、`package-lock.json` 全程不改、无需还原，仓库版本保持
+  维护者填写的正式版本。`version:bump` 曾会改写这三个文件，现仅保留 `restoreVersion()` 兼容
+  清理旧流程残留。
 - 发布工作流使用 `npm run build`，Release tag 为 `v<正式版本>`，与清单一致；分支构建工作流使用
   `npm run build:dev` 生成带时间后缀的测试包。发布由 GitHub Actions 手动触发。
 - 开发、提交、推送都在 `main` 分支，不建功能分支。

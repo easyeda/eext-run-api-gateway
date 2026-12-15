@@ -1,5 +1,5 @@
 /**
- * eda_pcb（§4.8）：显式坐标布局 / 走线 / 覆铜 / 叠层 / 删除 / 导入变更；自动布线 ULTRA_FAST。
+ * eda_pcb（§4.8）：显式坐标布局 / 走线 / 覆铜 / 叠层 / 删除 / 导入变更；自动布线默认 optimization 1，0 导线自动降级重试。
  *
  * v3.2 降级（§9.8）：commandGroup / getStackup / wizard 类接口探测失败返回 UNSUPPORTED_IN_VERSION；
  * startAutoRouting 版本表标 ⚠️，运行时探测，不按版本号硬判断。
@@ -10,6 +10,47 @@ import { callMethod, currentDocument, DOC_TYPE_PCB, findDesignatorAttribute, fin
 
 async function requirePcb(ctx: ToolCtx): Promise<any> {
 	return await requireDocType(ctx.eda, DOC_TYPE_PCB, 'PCB');
+}
+
+/** 板框图元 ID（layer 11）：get_snapshot 暴露，delete_primitives / set_outline 可据此核对 */
+async function outlineIds(eda: any): Promise<string[]> {
+	try {
+		const outlines = await eda.pcb_PrimitivePolyline.getAll('', 11);
+		return (Array.isArray(outlines) ? outlines : []).map(pickId).filter(Boolean);
+	}
+	catch {
+		return [];
+	}
+}
+
+/** 某类图元数量；API 不可用时返回 null（不把“数不出来”当成 0） */
+async function countPrimitiveIds(eda: any, path: string, method = 'getAllPrimitiveId'): Promise<number | null> {
+	try {
+		if (!has(eda, path, method)) {
+			return null;
+		}
+		const ids = await (eda as any)[path][method]();
+		return Array.isArray(ids) ? ids.length : null;
+	}
+	catch {
+		return null;
+	}
+}
+
+/** 布局 / 删除后重建覆铜，避免 DRC 出现大面积假违规 */
+async function rebuildCopper(eda: any, warnings: string[]): Promise<boolean> {
+	if (!has(eda, 'pcb_PrimitivePour', 'rebuildAllCopperRegions')) {
+		warnings.push('this version lacks the copper-rebuild API — rebuild copper in EDA before running DRC, otherwise DRC floods with false violations');
+		return false;
+	}
+	try {
+		await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+		return true;
+	}
+	catch (error) {
+		warnings.push(`copper rebuild failed: ${String((error as any)?.message || error)}; rebuild copper in EDA before running DRC`);
+		return false;
+	}
 }
 
 /** 板框点集：返回已激活 PCB 的板框源数组（空数组 = 没有板框） */
@@ -74,7 +115,35 @@ function pickDesignator(component: any): string {
 }
 
 function pickId(component: any): string {
-	return String(component?.primitiveId ?? component?.id ?? component?.uuid ?? '');
+	const direct = component?.primitiveId ?? component?.id ?? component?.uuid;
+	if (direct) {
+		return String(direct);
+	}
+	try {
+		if (typeof component?.getState_PrimitiveId === 'function') {
+			return String(component.getState_PrimitiveId() ?? '');
+		}
+	}
+	catch { /* ignore */ }
+	return '';
+}
+
+/** 图元对象 → 普通对象：收集 getState_*，并补 primitiveId / designator 小写别名（Agent 删除 / 移动时要据此指定目标） */
+function plainComponent(component: any): Record<string, any> {
+	const state: Record<string, any> = {};
+	const proto = Object.getPrototypeOf(component) || {};
+	for (const name of Object.getOwnPropertyNames(proto)) {
+		if (!name.startsWith('getState_') || typeof component[name] !== 'function') {
+			continue;
+		}
+		try {
+			state[name.slice(9)] = component[name]();
+		}
+		catch { /* 状态读取失败的字段跳过，不影响其它字段 */ }
+	}
+	state.primitiveId = state.primitiveId ?? state.PrimitiveId ?? (pickId(component) || null);
+	state.designator = state.designator ?? state.Designator ?? (pickDesignator(component) || null);
+	return state;
 }
 
 async function resolveByDesignators(eda: any, designators: string[]): Promise<string[]> {
@@ -104,8 +173,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		case 'get_snapshot': {
 			await requirePcb(ctx);
 			const warnings: string[] = [];
-			const components = await resolveComponents(eda);
+			const components = (await resolveComponents(eda)).map(plainComponent);
 			const outlines = await outlineSources(eda);
+			const ids = await outlineIds(eda);
 			const counts: Record<string, number> = {};
 			for (const [label, path, method] of [['pours', 'pcb_PrimitivePour', 'getAllPrimitiveId'], ['fills', 'pcb_PrimitiveFill', 'getAllPrimitiveId'], ['tracks', 'pcb_PrimitiveLine', 'getAllPrimitiveId'], ['vias', 'pcb_PrimitiveVia', 'getAllPrimitiveId']] as const) {
 				try {
@@ -116,7 +186,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					warnings.push(`failed to count ${label} (this version may lack that primitive class)`);
 				}
 			}
-			return ok(action, { components: components.slice(0, 200), componentTotal: components.length, outlines, counts }, warnings);
+			return ok(action, { components: components.slice(0, 200), componentTotal: components.length, outlines, outlineIds: ids, outlineCount: ids.length, counts }, warnings);
 		}
 		case 'set_outline': {
 			await requirePcb(ctx);
@@ -212,7 +282,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					warnings.push(`${outside.length} component(s) sit outside the board outline: ${outside.slice(0, 20).join(', ')}${outside.length > 20 ? ' …' : ''} (not moved automatically — use eda_pcb move_components)`);
 				}
 			}
-			return ok(action, { created: true, replaced: existingIds.length > 0, partial, polygonSource: source }, warnings);
+			return ok(action, { created: true, replaced: existingIds.length > 0, deletedIds: existingIds, partial, polygonSource: source }, warnings);
 		}
 		case 'add_pour':
 		case 'add_fill': {
@@ -319,6 +389,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					return targets.includes(id);
 				}).map((component) => {
 					try {
+						const id = pickId(component);
 						const state = typeof component?.getState_Location === 'function' ? component.getState_Location() : null;
 						const x = Number(state?.x ?? Number.NaN);
 						const y = Number(state?.y ?? Number.NaN);
@@ -340,9 +411,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				warnings.push(`commandGroup failed, falling back to sequential execution:${String((error as any)?.message || error)}`);
 				results.length = 0;
 				await apply();
-				return { grouped: false, rolledBack: false };
+				return { grouped: false, rolledBack: false, recoveredGroup: undefined };
 			});
-			return ok(action, { moved: results.length, results, grouped: group.grouped, rolledBack: group.rolledBack }, warnings);
+			const copperRebuilt = await rebuildCopper(eda, warnings);
+			return ok(action, { moved: results.length, results, grouped: group.grouped, rolledBack: group.rolledBack, recoveredGroup: group.recoveredGroup ?? null, copperRebuilt }, warnings);
 		}
 		case 'route_tracks': {
 			await requirePcb(ctx);
@@ -385,61 +457,99 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					await eda.pcb_Document.clearRouting('all');
 				}
 			}
-			const props: Record<string, any> = { optimization: optionalArg(args, 'optimization', 2) };
+			const timeoutMs = optionalArg(args, 'timeoutMs', 540000);
+			const baseProps: Record<string, any> = {};
 			const existingPrimitiveMode = optionalArg(args, 'existingPrimitiveMode', undefined as any);
 			if (existingPrimitiveMode !== undefined) {
-				props.existingPrimitiveMode = existingPrimitiveMode;
+				baseProps.existingPrimitiveMode = existingPrimitiveMode;
 			}
-			const engineConfig = args.engineConfig;
-			if (engineConfig && typeof engineConfig === 'object') {
-				props.engineConfig = engineConfig;
+			if (args.engineConfig && typeof args.engineConfig === 'object') {
+				baseProps.engineConfig = args.engineConfig;
 			}
-			const started = await eda.pcb_Document.startAutoRouting(props);
-			const jobId = started?.jobId ?? started?.id ?? (typeof started === 'string' ? started : null);
-			if (!jobId) {
-				return ok(action, { started: true, completed: false, raw: started, note: 'startAutoRouting returned no jobId; judge from the returned content — legacy-version behavior differs, see AGENT-SKILL' }, warnings);
-			}
-			const timeoutMs = optionalArg(args, 'timeoutMs', 540000);
-			const status = await poll<any>(host, {
-				timeoutMs,
-				intervalMs: 1500,
-				fn: async () => {
-					const state = await eda.pcb_Document.getAutoJobStatus(jobId);
-					const phase = String(state?.state ?? state?.status ?? state?.phase ?? '');
-					if (['completed', 'failed', 'cancelled'].includes(phase)) {
-						return { done: true, value: state };
+
+			const runOnce = async (optimization: number) => {
+				const started = await eda.pcb_Document.startAutoRouting({ ...baseProps, optimization });
+				const jobId = started?.jobId ?? started?.id ?? (typeof started === 'string' ? started : null);
+				if (!jobId) {
+					return { jobId: null as string | null, status: started, phase: 'unknown', log: null as string | null, unroutedCount: null as number | null };
+				}
+				const status = await poll<any>(host, {
+					timeoutMs,
+					intervalMs: 1500,
+					fn: async () => {
+						const state = await eda.pcb_Document.getAutoJobStatus(jobId);
+						const phase = String(state?.state ?? state?.status ?? state?.phase ?? '');
+						if (['completed', 'failed', 'cancelled'].includes(phase)) {
+							return { done: true, value: state };
+						}
+						return { done: false };
+					},
+				}).catch(async (error) => {
+					// 超时预算耗尽：主动取消，避免留下后台作业
+					try {
+						if (has(eda, 'pcb_Document', 'cancelAutoJob')) {
+							await eda.pcb_Document.cancelAutoJob(jobId);
+						}
 					}
-					return { done: false };
-				},
-			}).catch(async (error) => {
-				// 超时预算耗尽：主动取消，避免留下后台作业
+					catch { /* ignore */ }
+					throw error;
+				});
+				const phase = String(status?.state ?? status?.status ?? status?.phase ?? 'unknown');
+				let log: string | null = null;
 				try {
-					if (has(eda, 'pcb_Document', 'cancelAutoJob')) {
-						await eda.pcb_Document.cancelAutoJob(jobId);
+					if (has(eda, 'pcb_Document', 'getAutoJobLog')) {
+						const rawLog = await eda.pcb_Document.getAutoJobLog(jobId);
+						const text = typeof rawLog === 'string' ? rawLog : JSON.stringify(rawLog);
+						log = text.length > 4000 ? `${text.slice(0, 4000)} …` : text;
 					}
 				}
 				catch { /* ignore */ }
-				throw error;
-			});
-			const phase = String(status?.state ?? status?.status ?? status?.phase ?? 'unknown');
-			let log = null;
-			try {
-				if (has(eda, 'pcb_Document', 'getAutoJobLog')) {
-					const rawLog = await eda.pcb_Document.getAutoJobLog(jobId);
-					const text = typeof rawLog === 'string' ? rawLog : JSON.stringify(rawLog);
-					log = text.length > 4000 ? `${text.slice(0, 4000)} …` : text;
-				}
+				const unrouted = Number(status?.unroutedCount ?? status?.progress?.unrouted ?? Number.NaN);
+				return { jobId: String(jobId), status, phase, log, unroutedCount: Number.isFinite(unrouted) ? unrouted : null };
+			};
+
+			const beforeTracks = await countPrimitiveIds(eda, 'pcb_PrimitiveLine');
+			const beforeVias = await countPrimitiveIds(eda, 'pcb_PrimitiveVia');
+			const trackDelta = async () => {
+				const after = await countPrimitiveIds(eda, 'pcb_PrimitiveLine');
+				return beforeTracks !== null && after !== null ? Math.max(0, after - beforeTracks) : null;
+			};
+
+			let optimization = Number(optionalArg(args, 'optimization', 1));
+			if (!Number.isFinite(optimization)) {
+				optimization = 1;
 			}
-			catch { /* ignore */ }
-			const unroutedCount = Number(status?.unroutedCount ?? status?.progress?.unrouted ?? Number.NaN);
+			let attempts = 1;
+			let result = await runOnce(optimization);
+			let trackCount = await trackDelta();
+			// ULTRA_FAST（optimization ≠ 1）在部分版本会静默产出 0 条导线：自动降级重试一次
+			if (result.phase === 'completed' && trackCount === 0 && optimization !== 1) {
+				warnings.push(`optimization ${optimization} completed with 0 new tracks; retried with optimization 1`);
+				optimization = 1;
+				attempts += 1;
+				result = await runOnce(1);
+				trackCount = await trackDelta();
+			}
+			const afterVias = await countPrimitiveIds(eda, 'pcb_PrimitiveVia');
+			const viaCount = beforeVias !== null && afterVias !== null ? Math.max(0, afterVias - beforeVias) : null;
+			if (result.phase === 'completed' && trackCount === 0) {
+				warnings.push(`AUTO_ROUTE_NO_TRACKS: auto-routing completed but created no tracks (engine optimization ${optimization}) — check the board outline, placement and netlist, then verify with eda_check get_unrouted / run_drc`);
+			}
+			if (result.jobId === null) {
+				return ok(action, { started: true, completed: false, raw: result.status, engineUsed: optimization, attempts, trackCount, viaCount, unroutedCount: result.unroutedCount, durationMs: Date.now() - routeStarted, note: 'startAutoRouting returned no jobId; judge from the returned content — legacy-version behavior differs, see AGENT-SKILL' }, warnings);
+			}
 			return ok(action, {
-				completed: phase === 'completed',
-				jobId,
-				phase,
-				unroutedCount: Number.isFinite(unroutedCount) ? unroutedCount : null,
+				completed: result.phase === 'completed',
+				jobId: result.jobId,
+				phase: result.phase,
+				engineUsed: optimization,
+				attempts,
+				trackCount,
+				viaCount,
+				unroutedCount: result.unroutedCount,
 				durationMs: Date.now() - routeStarted,
-				log,
-			}, [...warnings, ...(phase !== 'completed' ? [`auto-routing finished with phase "${phase}"; uncommitted routing is discarded — query the unconnected count with eda_check get_unrouted`] : [])]);
+				log: result.log,
+			}, [...warnings, ...(result.phase !== 'completed' ? [`auto-routing finished with phase "${result.phase}"; uncommitted routing is discarded — query the unconnected count with eda_check get_unrouted`] : [])]);
 		}
 		case 'add_vias': {
 			await requirePcb(ctx);
@@ -565,9 +675,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				warnings.push(`commandGroup failed, falling back to sequential execution:${String((error as any)?.message || error)}`);
 				deleted.length = 0;
 				await apply();
-				return { grouped: false, rolledBack: false };
+				return { grouped: false, rolledBack: false, recoveredGroup: undefined };
 			});
-			return ok(action, { deleted, grouped: group.grouped }, [...warnings, 'rebuild copper before DRC after layout / routing changes (eda_pcb add_pour rebuilds automatically)']);
+			const copperRebuilt = await rebuildCopper(eda, warnings);
+			return ok(action, { deleted, grouped: group.grouped, recoveredGroup: group.recoveredGroup ?? null, copperRebuilt }, warnings);
 		}
 		case 'import_changes': {
 			const warnings: string[] = [];
@@ -615,6 +726,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			// 回读核对：位号集合 + 网表
 			const components = await resolveComponents(eda);
 			const designators = components.map(pickDesignator).filter(Boolean);
+			const duplicateDesignators = [...new Set(designators.filter((designator, index) => designators.indexOf(designator) !== index))];
+			if (duplicateDesignators.length > 0) {
+				warnings.push(`${duplicateDesignators.length} designator(s) occur more than once on the PCB (likely ghost components not present in the schematic): ${duplicateDesignators.slice(0, 20).join(', ')} — delete them with eda_pcb delete_primitives (by primitiveId) and re-run import_changes`);
+			}
 			let netlist = null;
 			try {
 				if (has(eda, 'pcb_Net', 'getNetlist')) {
@@ -631,7 +746,16 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				netlist: netlist === null ? null : (typeof netlist === 'string' && netlist.length > 20000 ? `${netlist.slice(0, 20000)} …` : netlist),
 			}, warnings);
 		}
+		case 'commit_command_group': {
+			await requirePcb(ctx);
+			const groupId = String(requireArg(args, 'groupId', action));
+			if (!has(eda, 'pcb_Document', 'commitCommandGroup')) {
+				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks pcb_Document.commitCommandGroup (v4.1.93+)');
+			}
+			const committed = await eda.pcb_Document.commitCommandGroup(groupId);
+			return ok(action, { groupId, committed: committed === true }, ['a command group left open by a failed batch blocks every later write; committing keeps the edits already made (rollbackCommandGroup would undo them) — write actions also auto-commit a lingering group when EDA reports the conflict']);
+		}
 		default:
-			throw new ToolError('UNKNOWN_ACTION', `eda_pcb does not support action ${action} (get_snapshot / set_outline / add_pour / add_fill / get_stackup / set_layers / set_stackup / move_components / route_tracks / start_auto_route / add_vias / place_component / set_designator / delete_primitives / import_changes)`);
+			throw new ToolError('UNKNOWN_ACTION', `eda_pcb does not support action ${action} (get_snapshot / set_outline / add_pour / add_fill / get_stackup / set_layers / set_stackup / move_components / route_tracks / start_auto_route / add_vias / place_component / set_designator / delete_primitives / import_changes / commit_command_group)`);
 	}
 }

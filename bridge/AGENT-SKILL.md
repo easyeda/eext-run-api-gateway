@@ -46,10 +46,10 @@ description: >-
 | `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
 | `eda_project` | 工程域：get_status 当前工程 / 文档 / 图页 / Board；list_projects / open_project / open_page（返回 tabId）/ save_document / close_document |
 | `eda_api` | 查 API 文档：`query` 关键字检索（桥接侧直答）；className / methodName 渐进查签名（只有兜底调用前需要） |
-| `eda_library` | 库：list_libraries / search_devices（scope: system/personal/all-user/library/project，system 支持 lcsc）/ search_footprints / search_models3d / bind_footprint / bind_model3d / copy_entry / create_device / create_footprint / create_symbol（骨架 + 向导或文档源码几何）/ get_source / update_source / modify_entry / render_entry（**不含放置**） |
+| `eda_library` | 库：list_libraries / search_devices（scope: system/personal/all-user/library/project，system 支持 lcsc）/ batch_search_devices（多关键词一次查，v4.1.103+，分组带 total / offset 分页）/ search_footprints / search_models3d / bind_footprint / bind_model3d / copy_entry / create_device / create_footprint / create_symbol（骨架 + 向导或文档源码几何）/ get_source / update_source / modify_entry / render_entry（**不含放置**）。器件结果字段：libraryUuid / uuid / name / description / supplierId / symbol / footprint / model3D；空结果返回 `devices: []` |
 | `eda_call` | 单次底层调用（兜底，先查 API） |
-| `eda_script` | 异步函数体兜底（120s 超时；File/Blob 返回摘要，内容转 base64） |
-| `eda_pcb` | PCB：get_snapshot / set_outline / add_pour / add_fill / get_stackup / set_layers / set_stackup / place_component（放置库器件）/ move_components / route_tracks / start_auto_route（ULTRA_FAST）/ add_vias / set_designator（位号文字位置旋转）/ delete_primitives / import_changes（原理图→PCB） |
+| `eda_script` | 异步函数体兜底（120s 超时；File/Blob 返回摘要，内容转 base64；抛错返回 `SCRIPT_ERROR` 并带脚本行号 `line N:M`） |
+| `eda_pcb` | PCB：get_snapshot（组件带 primitiveId，含 outlineIds）/ set_outline（replaceExisting 清理全部 layer 11 板框并返回 deletedIds）/ add_pour / add_fill / get_stackup / set_layers / set_stackup / place_component（放置库器件）/ move_components（自动重建覆铜）/ route_tracks / start_auto_route（默认 optimization 1，返回 trackCount / viaCount / unroutedCount）/ add_vias / set_designator（位号文字位置旋转）/ delete_primitives（自动重建覆铜）/ import_changes（原理图→PCB，重复位号告警）/ commit_command_group（提交遗留命令组） |
 | `eda_schematic` | 原理图：get_snapshot（含引脚）/ place_component（放置库器件）/ move_components / add_wires / add_net_label（v4+）/ add_net_flag / set_page_size / set_designator（改名 + 位号文字位置旋转）/ delete_primitives / import_changes（PCB→原理图） |
 | `eda_check` | 验证（只读）：get_netlist / run_drc（schematic / pcb）/ get_unrouted |
 | `eda_export` | 文件落盘：export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist 预设 + save_file 任意接口兜底 |
@@ -216,13 +216,20 @@ Header:     Authorization: Bearer <token>
 - **导入变更**：`import_changes` 自动建 Board（`dmt_Board.createBoard`，参数是原理图**实体** UUID 不是图页 UUID）、
   自动激活目标 PCB、回读位号 / 网表。器件必须有封装才能导入。
 - **板框坐标**：矩形 `(x, y)` 是**左上角**，Y 向上，下边是 `y - height`；从板框源数组读真实范围，不要硬编码边界。
-- **覆铜**：`add_pour` 动态铜 / `add_fill` 静态铜，显式点集；工具内部自动 `rebuildAllCopperRegions()`。
-  手工 move_components / delete_primitives 之后跑 DRC 前必须重建覆铜，否则上百项假违规（实测 140 项）。
+- **覆铜**：`add_pour` 动态铜 / `add_fill` 静态铜，显式点集；`add_pour`、`move_components`、`delete_primitives`
+  内部自动 `rebuildAllCopperRegions()`。手写 `eda_script` 做 move / delete 之后跑 DRC 前必须自己重建覆铜，
+  否则上百项假违规（实测 140 项）。
 - **布线**：`route_tracks` 显式坐标（底层 `pcb_PrimitiveLine`，直线 / 圆弧均为导线）；
-  `start_auto_route` 默认 `optimization: 2`（ULTRA_FAST）且**保留既有布线**——清线必须显式 `clearFirst: true`，
+  `start_auto_route` 默认 `optimization: 1` 且**保留既有布线**——清线必须显式 `clearFirst: true`，
   移除冲突图元必须显式 `existingPrimitiveMode`；超时会主动 `cancelAutoJob`。
+  实测部分版本 `optimization: 2`（ULTRA_FAST）会静默产出 0 条导线，工具在 completed 且 0 导线时会自动用
+  optimization 1 重试一次；返回值恒带 `trackCount` / `viaCount` / `unroutedCount` / `engineUsed`，0 导线会带
+  `AUTO_ROUTE_NO_TRACKS` 警告——不要只看 `completed: true`。
   `engineConfig`：`layers` 是带数字 id 的数组（`[{ id: 1, dir: 'V' }]`）、`rules` 单位 mil
   （先读 `pcb_Drc.getCurrentRuleConfiguration()`）、`pours` 会自动生成 GND 覆铜边框（外扩 20mil，别再手铺）。
+- **命令组**：写操作批处理会开命令组；若上一次批处理异常退出留下未提交的命令组，后续所有写操作会被
+  `CONFLICT` 阻断。语义工具检测到冲突会自动提交遗留组并重试一次（保留已完成编辑）；也可显式调用
+  `commit_command_group`（传报错里的 `apigroup-…`）。不要盲目 rollback，那会撤销已完成的移动 / 板框。
 - **位号文字**：`set_designator` 的 x / y / rotation（底层 `pcb_PrimitiveAttribute.modify`，beta）；
   位号值不要在 PCB 单独改。
 - **修改前先 get_snapshot** 读当前状态，不要假设空板。

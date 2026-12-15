@@ -24,7 +24,8 @@
 		"update:check": "ts-node ./build/update.ts check",
 		"update": "ts-node ./build/update.ts update && npm install",
 		"manifest:generate": "npm install && ts-node ./build/manifest.ts generate",
-		"manifest:bump": "npm install && ts-node ./build/manifest.ts bump && npm install"
+		"manifest:bump": "npm install && ts-node ./build/manifest.ts bump && npm install",
+		"dev:repack": "ts-node ./build/dev-repack.ts"
 	},
 	"devDependencies": {
 		"@antfu/eslint-config": "^5.4.1",

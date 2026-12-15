@@ -96,12 +96,6 @@ function safeClientName(name) {
 	return /^[\w.-]{1,64}$/.test(value) ? value : 'external';
 }
 
-/** Agent 显示名：允许空格，去掉控制字符（只用于状态展示） */
-function displayAgentName(name) {
-	const value = String(name || '').trim().replace(/\p{Cc}/gu, '').slice(0, 64);
-	return value || 'external';
-}
-
 function readJsonFile(file, fallback) {
 	try {
 		return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -172,7 +166,7 @@ const DEFAULT_CONFIG = {
 	// 默认允许扩展自动接入，不需要手输配对码；设为 false 则恢复 6 位配对码
 	autoPair: true,
 	// UA 里识别 Agent 产品名的名单（小写子串匹配）；用户配置后整表替换默认值，
-	// 识别结果用于状态面板的「已连接 · <agent>」与日志，不参与权限判断
+	// 识别结果只用于日志，不参与权限判断，也不在面板上展示
 	agentNames: ['trae', 'workbuddy', 'codex', 'claude', 'cursor', 'windsurf', 'qwen', 'gemini'],
 	timeouts: { execMs: 60000, taskMaxMs: 600000 },
 	cors: [
@@ -493,23 +487,6 @@ function mcpClientOf(req) {
 /* ------------------------------------------------------------------ */
 
 const clients = new Map();
-/** MCP Agent 名称 → 最近请求时间（只用于状态展示） */
-const mcpClients = new Map();
-
-function noteMcpClient(name) {
-	const id = displayAgentName(name);
-	if (!id || id === 'external') {
-		return;
-	}
-	const current = mcpClients.get(id);
-	mcpClients.set(id, { name: id, lastSeen: now(), requests: (current?.requests || 0) + 1 });
-	if (mcpClients.size > 20) {
-		const oldest = [...mcpClients.values()].sort((a, b) => a.lastSeen - b.lastSeen)[0];
-		if (oldest) {
-			mcpClients.delete(oldest.name);
-		}
-	}
-}
 
 function touchClient(clientId, leaseId, patch) {
 	let client = clients.get(clientId);
@@ -834,13 +811,14 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_library',
-		description: 'Library operations: list_libraries lists usable libraries; search_devices searches devices (scope: system/personal/all-user/library/project; lcsc only under system); search_footprints / search_models3d search footprints and 3D models; bind_footprint / bind_model3d bind associations; copy_entry copies an entry into the project library or another writable library; create_device / create_footprint / create_symbol build a skeleton plus geometry (wizard params for standard packages; get_source + update_source for irregular ones); modify_entry edits attributes; render_entry returns a render image for visual check. System libraries are read-only — copy first. Placing devices onto the canvas is eda_schematic / eda_pcb place_component.',
+		description: 'Library operations: list_libraries lists usable libraries; search_devices searches devices (scope: system/personal/all-user/library/project; lcsc only under system); batch_search_devices searches several keywords in one call (v4.1.103+, grouped hits with total / offset paging); search_footprints / search_models3d search footprints and 3D models; bind_footprint / bind_model3d bind associations; copy_entry copies an entry into the project library or another writable library; create_device / create_footprint / create_symbol build a skeleton plus geometry (wizard params for standard packages; get_source + update_source for irregular ones); modify_entry edits attributes; render_entry returns a render image for visual check. Device results carry libraryUuid / uuid / name / description / supplierId / symbol / footprint / model3D; an empty search returns devices: []. System libraries are read-only — copy first. Placing devices onto the canvas is eda_schematic / eda_pcb place_component.',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				action: actionEnum(['list_libraries', 'search_devices', 'search_footprints', 'search_models3d', 'bind_footprint', 'bind_model3d', 'copy_entry', 'create_device', 'create_footprint', 'create_symbol', 'get_source', 'update_source', 'modify_entry', 'render_entry']),
+				action: actionEnum(['list_libraries', 'search_devices', 'batch_search_devices', 'search_footprints', 'search_models3d', 'bind_footprint', 'bind_model3d', 'copy_entry', 'create_device', 'create_footprint', 'create_symbol', 'get_source', 'update_source', 'modify_entry', 'render_entry']),
 				scope: { type: 'string', enum: ['system', 'personal', 'project', 'library', 'all-user'] },
 				query: { type: 'string', description: 'Search keyword' },
+				queries: { type: 'array', description: 'batch_search_devices: keywords, as strings or [{ wd, limit?, offset? }] (max 100; each keyword is paged independently)', items: {} },
 				limit: { type: 'integer', minimum: 1, maximum: 50 },
 				lcsc: { type: 'string', description: 'LCSC part number (only with scope: system)' },
 				libraryUuid: { type: 'string', description: 'Owner library UUID (required when scope: library; also the owner library for bind / modify / copy / create / render / place)' },
@@ -889,7 +867,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_script',
-		description: 'Execute an async function body inside the EDA runtime (`eda` injected); 120s timeout. Use only when eda_call / the semantic tools cannot do the job; returned File/Blob values come back as summaries — convert to base64 inside the script when you need the content. Executes directly with no approval gate.',
+		description: 'Execute an async function body inside the EDA runtime (`eda` injected); 120s timeout. Use only when eda_call / the semantic tools cannot do the job; returned File/Blob values come back as summaries — convert to base64 inside the script when you need the content. A thrown error comes back as code SCRIPT_ERROR with the script line numbers (line N:M) appended to the message. Executes directly with no approval gate.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -903,11 +881,11 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_pcb',
-		description: 'PCB operations: get_snapshot; set_outline board outline (explicit coordinates; rect x/y is the TOP-LEFT corner, Y grows upward); add_pour dynamic copper / add_fill static copper (explicit point list, copper regions rebuilt automatically); get_stackup / set_layers stackup and layer count; place_component places a library device (footprint required); move_components moves components by designator; route_tracks explicit coordinates; start_auto_route automatic routing (defaults to ULTRA_FAST, keeps existing routing, cancellable); add_vias; set_designator moves / rotates the designator text (values stay synced from the schematic); delete_primitives; import_changes schematic→PCB (creates the Board and activates the PCB automatically). All coordinates must be passed explicitly — no automatic layout.',
+		description: 'PCB operations: get_snapshot (components with primitiveId + outlineIds); set_outline board outline (explicit coordinates; rect x/y is the TOP-LEFT corner, Y grows upward; replaceExisting clears every layer-11 outline and returns deletedIds); add_pour dynamic copper / add_fill static copper (explicit point list; move / delete rebuild copper automatically); get_stackup / set_layers stackup and layer count; place_component places a library device (footprint required); move_components moves components by designator; route_tracks explicit coordinates; start_auto_route automatic routing (default optimization 1; keeps existing routing; cancellable; returns trackCount / viaCount / unroutedCount and retries once when the engine produced no tracks); add_vias; set_designator moves / rotates the designator text (values stay synced from the schematic); delete_primitives; import_changes schematic→PCB (creates the Board, activates the PCB and warns about duplicate designators); commit_command_group commits a command group left open by a failed batch (otherwise it blocks every later write; write actions auto-commit a lingering group). All coordinates must be passed explicitly — no automatic layout.',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				action: actionEnum(['get_snapshot', 'set_outline', 'add_pour', 'add_fill', 'get_stackup', 'set_layers', 'set_stackup', 'place_component', 'move_components', 'route_tracks', 'start_auto_route', 'add_vias', 'set_designator', 'delete_primitives', 'import_changes']),
+				action: actionEnum(['get_snapshot', 'set_outline', 'add_pour', 'add_fill', 'get_stackup', 'set_layers', 'set_stackup', 'place_component', 'move_components', 'route_tracks', 'start_auto_route', 'add_vias', 'set_designator', 'delete_primitives', 'import_changes', 'commit_command_group']),
 				libraryUuid: { type: 'string', description: 'place_component: owner library UUID' },
 				deviceUuid: { type: 'string', description: 'place_component: device UUID from eda_library search' },
 				shape: { type: 'string', enum: ['rect', 'polyline'], description: 'set_outline' },
@@ -929,7 +907,7 @@ const MCP_TOOLS = [
 				items: { type: 'array', description: 'move_components: [{ designator | primitiveId, x, y, rotation?, layer? }]; set_designator: [{ designator | primitiveId, x?, y?, rotation? }] (moves / rotates the designator TEXT; values stay synced from the schematic)' },
 				allowOutsideBoard: { type: 'boolean', description: 'move_components: allow placing outside the board outline (rejected by default)' },
 				tracks: { type: 'array', description: 'route_tracks: [{ net?, layer, points, width }]' },
-				optimization: { type: 'number', description: 'start_auto_route: defaults to 2 (ULTRA_FAST)' },
+				optimization: { type: 'number', description: 'start_auto_route: engine optimization, default 1 (2 = ULTRA_FAST may silently produce 0 tracks on some builds; the tool retries with 1 when that happens)' },
 				existingPrimitiveMode: { type: 'string', description: 'start_auto_route: existing routing is kept by default; "remove" must be passed explicitly' },
 				clearFirst: { type: 'boolean', description: 'start_auto_route: run clearRouting(all) before routing' },
 				engineConfig: { type: 'object', description: 'start_auto_route ultra-fast engine config (fields via eda_api on IPCB_AutoRouteEngineConfig)' },
@@ -942,6 +920,7 @@ const MCP_TOOLS = [
 				pcbName: { type: 'string', description: 'import_changes: target PCB (opened automatically when inactive)' },
 				createIfMissing: { type: 'boolean', description: 'import_changes: create the Board when missing (default true)' },
 				force: { type: 'boolean', description: 'import_changes: default true skips the confirmation dialog; false shows it (pendingConfirmation)' },
+				groupId: { type: 'string', description: 'commit_command_group: the groupId from the CONFLICT error (e.g. apigroup-...)' },
 			},
 			required: ['action'],
 			additionalProperties: false,
@@ -1074,7 +1053,7 @@ const SERVER_INSTRUCTIONS = `You are an agent operating JLCEDA Pro (EasyEDA Pro)
 - eda_context.runtime === "browser" means the browser edition: no sys_* system APIs; eda_export returns base64 there (results over 256KB go to a blobs file) — write files with your own filesystem.
 - eda_context.eda.privateEdition === true means a private deployment; it may be a dedicated client (runtime=desktop) or the browser edition — trust runtime.
 - Long actions (start_auto_route / import_changes / take_screenshot_3d) get a 600s timeout budget; on TASK_TIMEOUT read eda_task first to retrieve the late result — never retry blindly (retrying a write causes double imports / duplicate copper).
-- start_auto_route defaults to optimization: 2 (ULTRA_FAST) and keeps existing routing; clearing requires explicit clearFirst: true, and removing conflicting primitives requires explicit existingPrimitiveMode.
+- start_auto_route defaults to optimization: 1 and keeps existing routing; clearing requires explicit clearFirst: true, and removing conflicting primitives requires explicit existingPrimitiveMode. Check trackCount / unroutedCount in the reply — completed: true with trackCount 0 means nothing was routed (AUTO_ROUTE_NO_TRACKS).
 - Ordering (eda_order) is an external action: only call it when the user explicitly asks; it returns the URL by default; open: true opens the page; the legacy fallback (confirm: true) opens the in-EDA order dialog where the user finishes the order — never claim an order was placed.
 - For manual HTTP calls to /mcp send only Bearer + a unique idempotency key, never X-Client-Id / X-Lease-Id; EDA_NOT_CONNECTED means the extension is not connected to the bridge — check the extension panel status first.
 - If the panel shows connected but you see extension-internal errors like undefined.forEach, refresh the browser page / reopen the client; restart the service only when the gateway process itself exited.`;
@@ -1160,8 +1139,6 @@ async function handleMcp(req, res) {
 		}
 		switch (item.method) {
 			case 'initialize': {
-				// 状态面板的 Agent 名：UA 命中已知产品名优先（clientInfo.name 常是内部执行器名，如 executor-mcp）
-				noteMcpClient(knownAgentFromRequest(req) || item.params?.clientInfo?.name || client);
 				const runtime = consumers()[0]?.context?.runtime;
 				const runtimeNote = runtime === 'browser'
 					? '\n- 当前连接的是在线浏览器版（runtime=browser），没有 sys_* 等桌面系统接口。'
@@ -1226,7 +1203,6 @@ let listenPort = 0;
 function statusPayload() {
 	const consumer = consumers()[0] || null;
 	const context = consumer?.context || null;
-	const agents = [...mcpClients.values()].sort((a, b) => b.lastSeen - a.lastSeen);
 	const counts = { queued: 0, dispatched: 0, claimed: 0, running: 0, total: 0 };
 	for (const task of tasks.values()) {
 		if (counts[task.state] !== undefined) {
@@ -1243,8 +1219,6 @@ function statusPayload() {
 		port: listenPort,
 		uptime: Math.round(process.uptime()),
 		consumer: consumer ? { clientId: consumer.id, online: isOnline(consumer), lastSeen: consumer.lastSeen, eda: consumer.eda, project: context?.project || null, document: context?.document || null, page: context?.page || null } : null,
-		agent: agents[0]?.name || null,
-		agents,
 		clients: [...clients.values()].map(c => ({ clientId: c.id, online: isOnline(c), lastSeen: c.lastSeen, eda: c.eda, project: c.context?.project?.name || null, page: c.context?.page?.name || null })),
 		tasks: counts,
 	};

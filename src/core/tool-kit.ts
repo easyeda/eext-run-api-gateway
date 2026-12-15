@@ -216,17 +216,51 @@ export async function findDesignatorAttribute(eda: any, path: string, componentI
 	throw new ToolError('DESIGNATOR_NOT_FOUND', `no "Designator" attribute found on component ${componentId}`);
 }
 
-/** commandGroup 包装（v4.1.93+）：不可用时直接执行并标记 partial */
-export async function withCommandGroup(eda: any, fn: () => Promise<void>): Promise<{ grouped: boolean; rolledBack: boolean }> {
+/** 从 EDA 的 CONFLICT 报错里取出遗留命令组 ID（形如 apigroup-xxx） */
+export function lingeringCommandGroupId(error: any): string | null {
+	const message = String((error as any)?.message ?? error ?? '');
+	const match = /(apigroup-[\w-]+)/i.exec(message) || /command\s*group\W*(?:id[:=]\s*)?([\w-]{6,})/i.exec(message);
+	return match ? match[1] : null;
+}
+
+async function beginCommandGroup(eda: any): Promise<string> {
+	const started = await eda.pcb_Document.beginCommandGroup(`gateway-${Date.now()}`);
+	const groupId = started?.groupId ?? started;
+	if (!groupId) {
+		throw new ToolError('COMMAND_GROUP_CONFLICT', 'beginCommandGroup returned no groupId');
+	}
+	return String(groupId);
+}
+
+/**
+ * commandGroup 包装（v4.1.93+）：
+ * 1. beginCommandGroup 返回 { groupId }，必须取字段而不是整个对象；
+ * 2. 上一个未提交的命令组会以 CONFLICT 阻断所有写操作——自动提交遗留组后重试一次，
+ *    已完成的编辑保留而不是被回滚。
+ */
+export async function withCommandGroup(eda: any, fn: () => Promise<void>): Promise<{ grouped: boolean; rolledBack: boolean; recoveredGroup?: string }> {
 	if (!has(eda, 'pcb_Document', 'beginCommandGroup')) {
 		await fn();
 		return { grouped: false, rolledBack: false };
 	}
-	const groupId = await eda.pcb_Document.beginCommandGroup(`gateway-${Date.now()}`);
+	let recoveredGroup: string | undefined;
+	let groupId: string;
+	try {
+		groupId = await beginCommandGroup(eda);
+	}
+	catch (error) {
+		const lingering = lingeringCommandGroupId(error);
+		if (!lingering || !has(eda, 'pcb_Document', 'commitCommandGroup')) {
+			throw error;
+		}
+		await eda.pcb_Document.commitCommandGroup(lingering);
+		recoveredGroup = lingering;
+		groupId = await beginCommandGroup(eda);
+	}
 	try {
 		await fn();
 		await eda.pcb_Document.commitCommandGroup(groupId);
-		return { grouped: true, rolledBack: false };
+		return { grouped: true, rolledBack: false, recoveredGroup };
 	}
 	catch (error) {
 		try {

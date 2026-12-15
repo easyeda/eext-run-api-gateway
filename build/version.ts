@@ -1,67 +1,28 @@
 import process from 'node:process';
-import { readJson, restoreVersion, saveVersionBackup, writeBuildVersion, writeJson } from './version-utils.ts';
+import { computeDevVersion, readJson, restoreVersion, writeBuildVersion } from './version-utils.ts';
 
 /**
- * 构建前准备版本号。
+ * 计算并记录本次 dev 构建的版本号。
  *
  * 版本格式：`<extension.json 的 version>-<MMDDHHmm>`（北京时间）。
  * EDA 不支持 4 段版本（如 2.0.0.12141103），开发构建用 `-` 追加月日时分。
  *
- * 只在这一个构建进程链里临时写入三个版本文件；`build/build.ts` 会在
- * 构建结束后调用 `version:restore` 还原，仓库里的 extension.json 不会被永久修改。
+ * 版本号只写入 tmp/build-version.txt，供 build.ts 传给后续构建步骤（assets 的服务包
+ * 占位符、dev:repack 的包内 extension.json）。**本地 extension.json / package.json /
+ * package-lock.json 全程不做修改，也无需还原**；仓库里保持正式版本。
  *
- * 一般由 `npm run build:dev` 调用；`npm run build` 直接使用正式版本，不修改版本文件。
+ * 一般由 `npm run build:dev` 经 build.ts 调用；`npm run build` 直接使用正式版本。
  * 设置 `BUILD_VERSION` 可以固定某次临时构建的版本号。
  */
-function timeSuffix(): string {
-	const parts = new Intl.DateTimeFormat('en-GB', {
-		timeZone: 'Asia/Shanghai',
-		hourCycle: 'h23',
-		month: '2-digit',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit',
-	}).formatToParts(new Date());
-	const get = (type: string) => parts.find(part => part.type === type)?.value ?? '00';
-	return `${get('month')}${get('day')}${get('hour')}${get('minute')}`;
-}
-
-function buildVersionFor(baseVersion: string): string {
-	return `${baseVersion}-${timeSuffix()}`;
-}
-
 function main(): void {
-	// 上次构建异常退出时可能留下了临时版本，先还原，避免在临时版本上再叠时间戳
+	// 旧版 dev 流程（先改文件后还原）异常退出可能留下备份，先还原
 	restoreVersion();
 
-	const extensionConfig = readJson('extension.json');
-	const packageJson = readJson('package.json');
-	const packageLock = readJson('package-lock.json');
-
-	const baseVersion = extensionConfig.version as string;
-	const buildVersion = (process.env.BUILD_VERSION ?? '').trim() || buildVersionFor(baseVersion);
-
-	saveVersionBackup({
-		extension: baseVersion,
-		package: packageJson.version,
-		lock: packageLock.version,
-		lockRoot: packageLock.packages?.['']?.version,
-		buildVersion,
-	});
+	const baseVersion = readJson('extension.json').version as string;
+	const buildVersion = (process.env.BUILD_VERSION ?? '').trim() || computeDevVersion(baseVersion);
 	writeBuildVersion(buildVersion);
 
-	extensionConfig.version = buildVersion;
-	packageJson.version = buildVersion;
-	packageLock.version = buildVersion;
-	if (packageLock.packages?.['']) {
-		packageLock.packages[''].version = buildVersion;
-	}
-
-	writeJson('extension.json', extensionConfig, '\t');
-	writeJson('package.json', packageJson, '\t');
-	writeJson('package-lock.json', packageLock, '\t');
-
-	console.log(`[version] build ${baseVersion} -> ${buildVersion} (temporary; restored after build)`);
+	console.log(`[version] build ${baseVersion} -> ${buildVersion} (package-only; local files untouched)`);
 }
 
 main();

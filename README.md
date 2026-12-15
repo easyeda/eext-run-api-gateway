@@ -182,10 +182,10 @@ stdio 会先找正在运行的本地服务；找不到时自动在后台拉起�
 | `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
 | `eda_project` | 工程域：`get_status` / `list_projects` / `open_project` / `open_page`（返回 tabId）/ `save_document` / `close_document` |
 | `eda_api` | 查 API 文档：`query` 关键字检索；`className` / `methodName` 渐进查签名（兜底调用前使用） |
-| `eda_library` | 库：`list_libraries` / `search_devices`（支持 lcsc）/ `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol`（含向导几何）/ `get_source` / `update_source` / `modify_entry` / `render_entry` |
+| `eda_library` | 库：`list_libraries` / `search_devices`（支持 lcsc；结果带 supplierId / symbol / footprint）/ `batch_search_devices`（多关键词一次查，v4.1.103+）/ `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol`（含向导几何）/ `get_source` / `update_source` / `modify_entry` / `render_entry` |
 | `eda_call` | 单次底层调用（兜底，先查 API） |
 | `eda_script` | 异步函数体兜底（120s 超时） |
-| `eda_pcb` | PCB：`get_snapshot` / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` / `route_tracks` / `start_auto_route`（ULTRA_FAST）/ `add_vias` / `set_designator`（位号文字）/ `delete_primitives` / `import_changes`（原理图→PCB） |
+| `eda_pcb` | PCB：`get_snapshot`（组件带 primitiveId，含 outlineIds）/ `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components`（自动重建覆铜）/ `route_tracks` / `start_auto_route`（默认 optimization 1，返回导线 / 过孔 / 未布通计数）/ `add_vias` / `set_designator`（位号文字）/ `delete_primitives` / `import_changes`（原理图→PCB）/ `commit_command_group`（提交遗留命令组） |
 | `eda_schematic` | 原理图：`get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator`（改名 + 位号文字）/ `delete_primitives` / `import_changes`（PCB→原理图） |
 | `eda_check` | 验证：`get_netlist` / `run_drc` / `get_unrouted` |
 | `eda_export` | 文件落盘：`export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` 预设 + `save_file` 任意接口兜底 |
@@ -234,7 +234,7 @@ API 索引通常不需要手动维护：运行时启动后会比较当前 EDA �
 ```shell
 npm install
 npm run build     # 使用 extension.json 正式版本打包，不修改版本文件
-npm run build:dev # 临时版本 <version>-<MMDDHHmm>，构建后还原
+npm run build:dev # 临时版本 <version>-<MMDDHHmm>，只写入构建产物，不改本地文件
 npm run debug     # 联调，不递增版本
 npm run lint
 npm run index:generate   # 生成内置 API 索引（需运行中的客户端；--cli 免面板模式）

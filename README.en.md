@@ -190,10 +190,10 @@ The settings page generates ready-to-copy JSON.
 | `eda_context` | Runtime environment: runtime (desktop/browser), EDA version, capabilities, canvas selection (first call of every task) |
 | `eda_project` | Project domain: `get_status` / `list_projects` / `open_project` / `open_page` (returns tabId) / `save_document` / `close_document` |
 | `eda_api` | Query the API docs: `query` keyword search; `className` / `methodName` progressive signatures (before fallback calls) |
-| `eda_library` | Library: `list_libraries` / `search_devices` (lcsc supported) / `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol` (incl. wizard geometry) / `get_source` / `update_source` / `modify_entry` / `render_entry` |
+| `eda_library` | Library: `list_libraries` / `search_devices` (lcsc supported; results carry supplierId / symbol / footprint) / `batch_search_devices` (several keywords in one call, v4.1.103+) / `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol` (incl. wizard geometry) / `get_source` / `update_source` / `modify_entry` / `render_entry` |
 | `eda_call` | Single low-level call (fallback; confirm the API first) |
 | `eda_script` | Async function body fallback (120s timeout) |
-| `eda_pcb` | PCB: `get_snapshot` / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` / `route_tracks` / `start_auto_route` (ULTRA_FAST) / `add_vias` / `set_designator` (designator text) / `delete_primitives` / `import_changes` (schematic→PCB) |
+| `eda_pcb` | PCB: `get_snapshot` (components carry primitiveId, incl. outlineIds) / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` (copper rebuilt automatically) / `route_tracks` / `start_auto_route` (default optimization 1; returns track / via / unrouted counts) / `add_vias` / `set_designator` (designator text) / `delete_primitives` / `import_changes` (schematic→PCB) / `commit_command_group` (commit a lingering group) |
 | `eda_schematic` | Schematic: `get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator` (rename + designator text) / `delete_primitives` / `import_changes` (PCB→schematic) |
 | `eda_check` | Verification: `get_netlist` / `run_drc` / `get_unrouted` |
 | `eda_export` | File output: `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` presets + `save_file` for any file-returning API |
@@ -253,7 +253,7 @@ The browser edition has no desktop system APIs:
 ```shell
 npm install
 npm run build     # package with the formal version from extension.json, no version changes
-npm run build:dev # temporary version <version>-<MMDDHHmm>, restored after the build
+npm run build:dev # temporary version <version>-<MMDDHHmm>, written into the package only; local files are not touched
 npm run debug     # dev push, does not bump the version
 npm run lint
 npm run index:generate   # rebuild the bundled API index (needs a running client; --cli for panel-less mode)

@@ -52,13 +52,15 @@ function checkSh(name: string, text: string) {
 }
 
 async function main() {
+	// dev 构建经 EEXT_BUILD_VERSION 传入临时版本（bat 会进服务包 zip，compile 时嵌入扩展）
+	const bridgeVersion = process.env.EEXT_BUILD_VERSION || extensionConfig.version;
 	// 1. 自举脚本
 	const bridgeSource = fs.readFileSync(path.join(bridgeDir, 'bridge.mjs'));
 	const bridgeSha = crypto.createHash('sha256').update(bridgeSource).digest('hex');
 	const bat = fs.readFileSync(path.join(bridgeDir, 'start-gateway.bat'), 'utf8')
 		.replaceAll('__NODE_VER__', NODE_VER)
 		.replaceAll('__NODE_SHA256__', NODE_SHA256)
-		.replaceAll('__BRIDGE_VER__', `v${extensionConfig.version}`)
+		.replaceAll('__BRIDGE_VER__', `v${bridgeVersion}`)
 		.replaceAll('__BRIDGE_URL__', process.env.BRIDGE_RELEASE_URL || '')
 		.replaceAll('__BRIDGE_SHA256__', bridgeSha);
 	if (/__[A-Z_]+__/.test(bat)) {

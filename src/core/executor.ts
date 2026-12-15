@@ -34,6 +34,30 @@ export interface ExecutorDeps {
 
 export { ToolError };
 
+/**
+ * eda_script 报错信息：补上脚本内的行号。
+ * AsyncFunction 生成的函数体从第 3 行开始，堆栈里的 <anonymous>:N:C 减 2 才是用户脚本的行号。
+ */
+function scriptErrorMessage(error: any): string {
+	const message = String(error?.message || error);
+	const stack = String(error?.stack || '');
+	const frames: string[] = [];
+	for (const line of stack.split('\n')) {
+		const match = /<anonymous>:(\d+):(\d+)/.exec(line);
+		if (!match) {
+			continue;
+		}
+		const lineNumber = Number(match[1]) - 2;
+		if (lineNumber > 0) {
+			frames.push(`line ${lineNumber}:${match[2]}`);
+		}
+		if (frames.length >= 3) {
+			break;
+		}
+	}
+	return frames.length > 0 ? `${message} (script ${frames.join(' <- ')})` : message;
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
 	let binary = '';
 	for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -277,7 +301,15 @@ export class EdaExecutor {
 			case 'eda_script': {
 				const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 				const fn = new AsyncFunction('eda', String(args.code || ''));
-				return await fn(this.eda);
+				try {
+					return await fn(this.eda);
+				}
+				catch (error) {
+					if (error instanceof ToolError) {
+						throw error;
+					}
+					throw new ToolError('SCRIPT_ERROR', scriptErrorMessage(error));
+				}
 			}
 			default:
 				throw new ToolError('UNKNOWN_TOOL', `unknown tool: ${task.name} (eda_save_file merged into eda_export; eda_api_search merged into eda_api({ query }))`);

@@ -8,7 +8,7 @@
 import type { ToolCtx } from './tool-kit';
 import { callMethod, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, requireDocType, ToolError } from './tool-kit';
 
-const COPPER_HINT = 'if you ran move / delete / clearRouting without rebuilding copper, DRC floods with false violations; eda_pcb add_pour / start_auto_route rebuild automatically — rebuild manually after hand edits before checking';
+const COPPER_HINT = 'after move / delete / clearRouting copper must be rebuilt or DRC floods with false violations; eda_pcb add_pour / move_components / delete_primitives rebuild automatically — rebuild manually after hand-written edits before checking';
 
 /** 把 DRC 返回值规范化为 { fatal, error, warn, violations }；不同版本结构不同，宽松计数 */
 function summarizeDrc(raw: any, strict: boolean): Record<string, any> {
