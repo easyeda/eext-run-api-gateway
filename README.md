@@ -184,17 +184,16 @@ stdio 会先找正在运行的本地服务；找不到时自动在后台拉起�
 | `eda_api` | 查 API 文档：`query` 关键字检索；`className` / `methodName` 渐进查签名（兜底调用前使用） |
 | `eda_library` | 库：`list_libraries` / `search_devices`（支持 lcsc）/ `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol`（含向导几何）/ `get_source` / `update_source` / `modify_entry` / `render_entry` |
 | `eda_call` | 单次底层调用（兜底，先查 API） |
-| `eda_batch` | 顺序多次调用；`commandGroup: true` PCB 原子批量 |
 | `eda_script` | 异步函数体兜底（120s 超时） |
 | `eda_pcb` | PCB：`get_snapshot` / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` / `route_tracks` / `start_auto_route`（ULTRA_FAST）/ `add_vias` / `set_designator`（位号文字）/ `delete_primitives` / `import_changes`（原理图→PCB） |
 | `eda_schematic` | 原理图：`get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator`（改名 + 位号文字）/ `delete_primitives` / `import_changes`（PCB→原理图） |
 | `eda_check` | 验证：`get_netlist` / `run_drc` / `get_unrouted` |
 | `eda_export` | 文件落盘：`export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` 预设 + `save_file` 任意接口兜底 |
 | `eda_task` | 按 taskId 查任务状态（超时 / 响应丢失后取回迟到结果） |
-| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
+| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page`（原理图渲染图 png / svg）/ `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
 | `eda_order` | 下单：`order_pcb` / `order_smt` / `order_components` / `order_layout` / `order_shell3d`；默认只回 URL，不自动打开不自动提交 |
 
-兜底调用（`eda_call` / `eda_batch` / `eda_script`）的类参数名为 `className`，且必须先用 `eda_api` 确认签名；
+兜底调用（`eda_call` / `eda_script`）的类参数名为 `className`，且必须先用 `eda_api` 确认签名；
 语义工具（`eda_pcb` 等）内部已做版本探测与 v3.2 降级，直接调用，失败按 `error.code` 处理。
 
 API 索引通常不需要手动维护：运行时启动后会比较当前 EDA 版本与已有索引，版本不一致（包括 EDA 降级）

@@ -220,7 +220,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const points = normalizePoints(args.points, 'points', 3);
 			const polygon = await callMethod(eda, 'pcb_MathPolygon', 'createPolygon', [polygonSource(points)]);
 			const warnings: string[] = [];
-			if (action === 'pour') {
+			if (action === 'add_pour') {
 				const net = requireArg(args, 'net', action);
 				const layer = finiteNumber(requireArg(args, 'layer', action), 'layer');
 				const fillMethod = optionalArg(args, 'fillMethod', 'solid');
@@ -355,7 +355,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const apply = async () => {
 				for (const track of tracks) {
 					const points = normalizePoints(track.points, 'track.points', 2);
-					const layer = finiteNumber(requireArg(track, 'layer', 'route'), 'layer');
+					const layer = finiteNumber(requireArg(track, 'layer', 'route_tracks'), 'layer');
 					const width = finiteNumber(track.width ?? 10, 'track.width');
 					const polygon = await callMethod(eda, 'pcb_MathPolygon', 'createPolygon', [polygonSource(points)]);
 					const result = await callMethod(eda, 'pcb_PrimitiveLine', 'create', [optionalArg(track, 'net', ''), layer, polygon, width]);
@@ -632,6 +632,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}, warnings);
 		}
 		default:
-			throw new ToolError('UNKNOWN_ACTION', `eda_pcb does not support action ${action} (get_snapshot / set_outline / pour / fill / get_stackup / set_layers / set_stackup / move / route / start_auto_route / via / place_component / set_designator / delete / import_changes)`);
+			throw new ToolError('UNKNOWN_ACTION', `eda_pcb does not support action ${action} (get_snapshot / set_outline / add_pour / add_fill / get_stackup / set_layers / set_stackup / move_components / route_tracks / start_auto_route / add_vias / place_component / set_designator / delete_primitives / import_changes)`);
 	}
 }

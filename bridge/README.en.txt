@@ -79,7 +79,7 @@ Options
 Files
 -----
 bridge.mjs              the bridge service (single file, zero dependencies)
-config.json             port, CORS, timeouts and other settings
+config.json             port, CORS, timeouts, agent name list (agentNames) and other settings
 start-gateway.bat       start script for Windows
 start-gateway.sh        start script for macOS / Linux
 stop.bat / stop.sh      stop the service (Windows / macOS and Linux)

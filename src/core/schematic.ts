@@ -385,6 +385,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}, ['after importing, verify connections with eda_check({ action: "get_netlist" })']);
 		}
 		default:
-			throw new ToolError('UNKNOWN_ACTION', `eda_schematic does not support action ${action} (get_snapshot / place_component / move / wire / add_net_label / add_net_flag / set_page_size / set_designator / delete / import_changes)`);
+			throw new ToolError('UNKNOWN_ACTION', `eda_schematic does not support action ${action} (get_snapshot / place_component / move_components / add_wires / add_net_label / add_net_flag / set_page_size / set_designator / delete_primitives / import_changes)`);
 	}
 }

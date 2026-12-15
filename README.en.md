@@ -192,17 +192,16 @@ The settings page generates ready-to-copy JSON.
 | `eda_api` | Query the API docs: `query` keyword search; `className` / `methodName` progressive signatures (before fallback calls) |
 | `eda_library` | Library: `list_libraries` / `search_devices` (lcsc supported) / `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol` (incl. wizard geometry) / `get_source` / `update_source` / `modify_entry` / `render_entry` |
 | `eda_call` | Single low-level call (fallback; confirm the API first) |
-| `eda_batch` | Sequential calls; `commandGroup: true` atomic PCB batching |
 | `eda_script` | Async function body fallback (120s timeout) |
 | `eda_pcb` | PCB: `get_snapshot` / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` / `route_tracks` / `start_auto_route` (ULTRA_FAST) / `add_vias` / `set_designator` (designator text) / `delete_primitives` / `import_changes` (schematic→PCB) |
 | `eda_schematic` | Schematic: `get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator` (rename + designator text) / `delete_primitives` / `import_changes` (PCB→schematic) |
 | `eda_check` | Verification: `get_netlist` / `run_drc` / `get_unrouted` |
 | `eda_export` | File output: `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` presets + `save_file` for any file-returning API |
 | `eda_task` | Query a task state by taskId (retrieve late results after timeouts / lost responses) |
-| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
+| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page` (schematic render as png / svg) / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
 | `eda_order` | Ordering: `order_pcb` / `order_smt` / `order_components` / `order_layout` / `order_shell3d`; URL-only by default, never opens or submits automatically |
 
-Fallback calls (`eda_call` / `eda_batch` / `eda_script`) use `className` and must be confirmed with
+Fallback calls (`eda_call` / `eda_script`) use `className` and must be confirmed with
 `eda_api` first; the semantic tools (`eda_pcb` etc.) already probe versions and degrade for v3.2
 internally — call them directly and handle failures by `error.code`.
 

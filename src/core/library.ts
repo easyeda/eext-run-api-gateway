@@ -144,11 +144,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const limit = Math.min(Math.max(Number(optionalArg(args, 'limit', 10)) || 10, 1), 50);
 			const query = requireArg(args, 'query', action);
 			const libraryUuid = args.libraryUuid ? String(args.libraryUuid) : undefined;
-			const path = action === 'footprints' ? 'lib_Footprint' : 'lib_3DModel';
+			const path = action === 'search_footprints' ? 'lib_Footprint' : 'lib_3DModel';
 			const uuid = await resolveLibrary(ctx, scope === 'all-user' ? 'personal' : scope, libraryUuid);
 			const warnings: string[] = [];
 			if (!has(eda, path, 'search')) {
-				throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.search; cannot search ${action === 'footprints' ? 'footprints' : '3D models'}`);
+				throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.search; cannot search ${action === 'search_footprints' ? 'footprints' : '3D models'}`);
 			}
 			const raw = await callMethod(eda, path, 'search', [query, uuid, undefined, limit, 1]);
 			const items = (Array.isArray(raw) ? raw : []).map((item: any) => ({

@@ -31,7 +31,7 @@
    - 只有你无法启动时，才让用户运行 `<服务目录>/start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`）。
 6. **重载并验证**：
    - 重载 / 重启客户端；
-   - 确认工具列表出现 `eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_batch`、
+   - 确认工具列表出现 `eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、
      `eda_script`、`eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`；
    - 调用 `eda_context`：
      - 返回当前工程 → 接通；

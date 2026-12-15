@@ -38,7 +38,7 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 | [src/core/control.ts](src/core/control.ts) | 设置页控制：配对、状态、MCP 配置、活动、导出、日志、诊断、索引 |
 | [src/core/executor.ts](src/core/executor.ts) | 工具执行器：claim → 执行 → `toPlain` 规范化 → 回传；语义工具路由 |
 | [src/core/tool-kit.ts](src/core/tool-kit.ts) | 语义工具共享层：结果包装（`ok` / `ToolError`）、运行时探测、动态调用、校验、轮询、commandGroup |
-| [src/core/project.ts](src/core/project.ts) 等 | 语义工具实现：project / library / pcb / schematic / check / export / view / order，一个 action 一条链路（v4.1 主通道 + v3.2 降级见 MCP 改造方案 §9 矩阵） |
+| [src/core/project.ts](src/core/project.ts) 等 | 语义工具实现：project / library / pcb / schematic / check / export / view / order，一个 action 一条链路（v4.1 主通道 + v3.2 降级见 `tmp/mcp-技术方案.md` §6 矩阵） |
 | [src/core/protocol.ts](src/core/protocol.ts) | 协议常量与类型（无会话 / Agent / 策略类型） |
 | [src/core/bridge-client.ts](src/core/bridge-client.ts) | HTTP 客户端（统一走 `eda.sys_ClientUrl.request`）、`BridgeError` |
 | [src/core/connection.ts](src/core/connection.ts) | 服务发现、连接配置校验、浏览器版提示 |
@@ -83,7 +83,7 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 所以丢响应不丢任务。
 
 **没有审批 / 没有权限模式**：桥接和扩展都不判断 read / write / dangerous，不弹确认框，
-不提供「只读 / 全自动」。`eda_call`、`eda_batch`、`eda_script`、`eda_export` 及全部语义工具直接执行。
+不提供「只读 / 全自动」。`eda_call`、`eda_script`、`eda_export` 及全部语义工具直接执行。
 是否允许写操作由 Agent 客户端自己控制。**不要重新引入 `policy.ts` / `methodRisk` / `awaiting_approval`**，
 除非需求明确要求恢复审批。
 
@@ -97,8 +97,8 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 需要 EDA 产出的文件时，`eda_export` 直接返回 base64（超 256KB 走 blobs 文件），由 Agent 自己写盘。
 这不是权限限制，是运行时能力差异。
 
-**MCP 工具**（`bridge.mjs` 的 `MCP_TOOLS`，共 14 个，端点 `POST /mcp`）：
-`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_batch`、`eda_script`、
+**MCP 工具**（`bridge.mjs` 的 `MCP_TOOLS`，共 13 个，端点 `POST /mcp`）：
+`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_script`、
 `eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`。
 action 命名统一 `动词_名词`（如 `get_snapshot` / `add_pour` / `route_tracks` / `export_bom` / `order_pcb`）。
 `initialize` 返回 `instructions`，工具定义带 `annotations`（读写提示）。
@@ -106,7 +106,8 @@ action 命名统一 `动词_名词`（如 `get_snapshot` / `add_pour` / `route_t
 **Agent 接入**：桥接不启动 Agent。两种方式：
 - HTTP MCP：`http://127.0.0.1:<port>/mcp` + `Authorization: Bearer <agentToken>`；
 - stdio 转发：`node bridge.mjs --mcp-stdio`，读取 `endpoint.json` 的真实端口，把 JSON-RPC 转发给主服务。
-客户端名称取 `X-Bridge-Client` 头（或 User-Agent），只用于日志，不参与权限判断。
+客户端名称取 User-Agent 已知产品名 > MCP `initialize` 的 `clientInfo.name` > `X-Bridge-Client` 头（stdio 转发器会把 clientInfo.name 回填到该头），
+用于日志与状态面板展示，不参与权限判断；已知产品名名单在 `config.json` 的 `agentNames`（小写子串匹配，用户配置整表替换默认值）。
 `GET /v1/mcp/config` 给设置面板返回 URL / token / stdio 命令。
 
 服务包里附带 `AGENT-SETUP.md` 和 `AGENT-SKILL.md`。

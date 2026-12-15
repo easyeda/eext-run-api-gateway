@@ -2,9 +2,9 @@
 name: easyeda-gateway
 description: >-
   通过 Run API Gateway 的 MCP 服务操作嘉立创EDA专业版（EasyEDA Pro），读取和修改当前工程，
-  保存或导出文件。14 个工具：eda_project / eda_library / eda_pcb / eda_schematic / eda_check /
+  保存或导出文件。13 个工具：eda_project / eda_library / eda_pcb / eda_schematic / eda_check /
   eda_export / eda_view / eda_order 等**语义工具内部已做版本探测与 v3.2 降级**，直接调用即可；
-  只有兜底的 eda_call / eda_batch / eda_script 才要求先查 API。
+  只有兜底的 eda_call / eda_script 才要求先查 API。
   必须把 Run API Gateway 注册为客户端常驻 MCP 服务，让 eda_* 成为可直接调用的原生工具，
   不要每次任务临时唤起。
   用于用户说「打开嘉立创EDA」「连接立创EDA」「打开EasyEDA」「桥接EDA」，或要求操作
@@ -36,10 +36,10 @@ description: >-
 
 `eda_*` 是 MCP 工具，不是本机命令，也不是临时函数。必须写入客户端持久的 `mcpServers`：
 
-`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_batch`、`eda_script`、
+`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_script`、
 `eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`
 
-### 工具速查（14 个）
+### 工具速查（13 个）
 
 | 工具 | 用途 |
 |---|---|
@@ -48,14 +48,13 @@ description: >-
 | `eda_api` | 查 API 文档：`query` 关键字检索（桥接侧直答）；className / methodName 渐进查签名（只有兜底调用前需要） |
 | `eda_library` | 库：list_libraries / search_devices（scope: system/personal/all-user/library/project，system 支持 lcsc）/ search_footprints / search_models3d / bind_footprint / bind_model3d / copy_entry / create_device / create_footprint / create_symbol（骨架 + 向导或文档源码几何）/ get_source / update_source / modify_entry / render_entry（**不含放置**） |
 | `eda_call` | 单次底层调用（兜底，先查 API） |
-| `eda_batch` | 顺序多次调用（兜底）；`commandGroup: true` PCB 原子批量（v4.1.93+） |
 | `eda_script` | 异步函数体兜底（120s 超时；File/Blob 返回摘要，内容转 base64） |
-| `eda_pcb` | PCB：get_snapshot / set_outline / add_pour / add_fill / get_stackup / set_layers / place_component（放置库器件）/ move_components / route_tracks / start_auto_route（ULTRA_FAST）/ add_vias / set_designator（位号文字位置旋转）/ delete_primitives / import_changes（原理图→PCB） |
+| `eda_pcb` | PCB：get_snapshot / set_outline / add_pour / add_fill / get_stackup / set_layers / set_stackup / place_component（放置库器件）/ move_components / route_tracks / start_auto_route（ULTRA_FAST）/ add_vias / set_designator（位号文字位置旋转）/ delete_primitives / import_changes（原理图→PCB） |
 | `eda_schematic` | 原理图：get_snapshot（含引脚）/ place_component（放置库器件）/ move_components / add_wires / add_net_label（v4+）/ add_net_flag / set_page_size / set_designator（改名 + 位号文字位置旋转）/ delete_primitives / import_changes（PCB→原理图） |
 | `eda_check` | 验证（只读）：get_netlist / run_drc（schematic / pcb）/ get_unrouted |
 | `eda_export` | 文件落盘：export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist 预设 + save_file 任意接口兜底 |
 | `eda_task` | 按 taskId 查任务状态；响应丢失 / TASK_TIMEOUT 后取回迟到结果 |
-| `eda_view` | take_screenshot（2D）/ take_screenshot_3d（3D 预览，v4.1.112+）/ zoom_* |
+| `eda_view` | take_screenshot（2D）/ take_screenshot_3d（3D 预览，v4.1.112+）/ render_page（原理图渲染图 png / svg，v4.1.83+，图页不必激活）/ zoom_* |
 | `eda_order` | 下单：order_pcb / order_smt / order_components / order_layout / order_shell3d；默认只回 URL，不自动打开不自动提交 |
 
 服务目录：`<把这里改成你所在 Agent 工具的默认 MCP / 服务目录>`
@@ -113,7 +112,7 @@ Header:     Authorization: Bearer <token>
 
 1. `eda_context` 读 `eda.version`、`runtime`、`privateEdition`。
 2. 直接用语义工具；失败按 `error.code` 处理（见 3.1）。
-3. 只有兜底调用（eda_call / eda_batch / eda_script）前，才用 `eda_api({ className, methodName })` 确认签名与枚举。
+3. 只有兜底调用（eda_call / eda_script）前，才用 `eda_api({ className, methodName })` 确认签名与枚举。
 
 **版本可用性速查**
 
@@ -151,7 +150,7 @@ Header:     Authorization: Bearer <token>
 **语义工具（eda_project / eda_library / eda_pcb / eda_schematic / eda_check / eda_export / eda_view / eda_order）不需要先查 API**：内部已做版本探测、参数校验与 v3.2 降级。
 禁止「语义工具已有动作却先拼底层 API 手动实现」。
 
-第一次使用 `eda_call` / `eda_batch` / `eda_script` 前必须完成：
+第一次使用 `eda_call` / `eda_script` 前必须完成：
 
 - [ ] `eda_context` 读取 `eda.version`
 - [ ] 每个用到的类调用 `eda_api({ className })` 且返回成功
@@ -185,7 +184,7 @@ Header:     Authorization: Bearer <token>
 
 ### 3.2 工程与文档
 
-- 查工程、开图页统一用 `eda_project`（`list` / `open` / `open_page`）；当前状态用 `eda_project status`。
+- 查工程、开图页统一用 `eda_project`（`list_projects` / `open_project` / `open_page`）；当前状态用 `eda_project get_status`。
 - 底层原理（手写 `eda_script` 时仍适用）：
   - `openDocument` 传**图页 UUID**，不是文档 UUID；返回 tabId，`activateDocument` 传 tabId
   - 查工程：`dmt_Team.getAllTeamsInfo()` → 每个 `team.uuid` 调 `getAllProjectsUuid(team.uuid)` → `getProjectInfo(uuid)`；
@@ -219,7 +218,7 @@ Header:     Authorization: Bearer <token>
 - **板框坐标**：矩形 `(x, y)` 是**左上角**，Y 向上，下边是 `y - height`；从板框源数组读真实范围，不要硬编码边界。
 - **覆铜**：`add_pour` 动态铜 / `add_fill` 静态铜，显式点集；工具内部自动 `rebuildAllCopperRegions()`。
   手工 move_components / delete_primitives 之后跑 DRC 前必须重建覆铜，否则上百项假违规（实测 140 项）。
-- **布线**：`route` 显式坐标（底层 `pcb_PrimitiveLine`，直线 / 圆弧均为导线）；
+- **布线**：`route_tracks` 显式坐标（底层 `pcb_PrimitiveLine`，直线 / 圆弧均为导线）；
   `start_auto_route` 默认 `optimization: 2`（ULTRA_FAST）且**保留既有布线**——清线必须显式 `clearFirst: true`，
   移除冲突图元必须显式 `existingPrimitiveMode`；超时会主动 `cancelAutoJob`。
   `engineConfig`：`layers` 是带数字 id 的数组（`[{ id: 1, dir: 'V' }]`）、`rules` 单位 mil
@@ -252,7 +251,7 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 
 ### 3.7 批量、验证与下单
 
-- 大批量按 20–25 个一组，用 `eda_batch`（PCB 可 `commandGroup: true` 原子化）或 `eda_script`
+- 大批量优先用语义动作的数组参数（items / tracks / vias / wires）；语义动作覆盖不到的顺序批量用 `eda_script`（PCB 原子化：脚本内 try / catch + begin / commit / rollbackCommandGroup，v4.1.93+）
 - 写线 / 改连接后 `eda_check get_netlist`；布局 / 走线后 `eda_check run_drc`；未布线 `eda_check get_unrouted`
 - 长操作前告诉用户；完成后 `eda_project save` 保存并确认导出文件存在
 - **下单（eda_order）是外部动作**：用户明确要求后才能调用；默认只返回 URL；
@@ -279,10 +278,10 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 |---|---|---|
 | 看环境 / 版本 / 选中 | `eda_context` | 不要用它查工程状态 |
 | 查工程 / 开图页 / 保存 | `eda_project` | 不要用 `eda_context` 代替 |
-| 放置库里的器件到画布 | `eda_schematic / eda_pcb place_component` | 新建库条目用 `eda_library create_device / create_footprint / create_symbol`；移动已有器件用 `move` |
+| 放置库里的器件到画布 | `eda_schematic / eda_pcb place_component` | 新建库条目用 `eda_library create_device / create_footprint / create_symbol`；移动已有器件用 `move_components` |
 | 移动 / 连线 / 改已有器件 | `eda_schematic` / `eda_pcb`（不含 place_component） | `place_component` 只放新器件 |
 | 位号改名 | `eda_schematic set_designator` 的 `to` | 不要在 PCB 单独改位号值 |
-| 位号文字移动 / 旋转 | `eda_schematic / eda_pcb set_designator` 的 `x / y / rotation` | 不要用 `move`（那是器件本体） |
+| 位号文字移动 / 旋转 | `eda_schematic / eda_pcb set_designator` 的 `x / y / rotation` | 不要用 `move_components`（那是器件本体） |
 | 网表核对 | `eda_check get_netlist` | `eda_export export_netlist` 只落盘不比对 |
 | EDA 产出文件落盘 | `eda_export` | 不要 `eda_script` 手工转 base64（预设已内置） |
 | 系统库改属性 / 绑定 | 先 `copy_entry` 到工程库，再 `modify_entry` / `bind_*` | 不要直接 modify 系统库 |
@@ -299,7 +298,7 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 3. 标准封装（Chip / SOP / QFN / BGA / SOT / DIP 等 15+ 型）传 `wizard` 参数（字段用 `eda_api` 查 `ILIB_FootprintWizard*Params`）。
    注意：向导会**先清空画布图元**再生成（只用于刚建的空骨架）；返回 `false` 表示「本次同步未完成」，要 render / getGeometry 回读确认。
 4. 异形封装：`get_source` 读刚建条目的文档源码 → 按显式坐标改写 → `update_source` 写回（先读后改，不从零拼接）。
-5. **验证闭环**：`getGeometry` 回读比对 → `render` 拿渲染图目检 →（可选）`place_component` 到画布 + `eda_view take_screenshot` →
+5. **验证闭环**：`getGeometry` 回读比对 → `render_entry` 拿渲染图目检 →（可选）`place_component` 到画布 + `eda_view take_screenshot` →
    提示用户确认后再批量使用。库几何没有 `eda_check` 级自动验证，用户确认是必要环节。
 
 ## 4. 连接与排错

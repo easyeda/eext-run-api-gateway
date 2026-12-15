@@ -3,15 +3,15 @@
  * 3D 预览需 v4.1.112+；浏览器版截图返回 base64（sys_FileSystem 不可用）。
  */
 import type { ToolCtx } from './tool-kit';
-import { blobToBase64, currentDocument, DOC_TYPE_PCB, has, ok, optionalArg, sleep, ToolError } from './tool-kit';
+import { blobToBase64, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, sleep, ToolError } from './tool-kit';
 
-const MIME_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg' };
+const MIME_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
 
 /** 截图落盘：桌面按 path 直写，浏览器返回 base64（复用 export 的约定） */
-async function saveImage(ctx: ToolCtx, blob: Blob, action: string, tabId: any): Promise<Record<string, any>> {
+async function saveImage(ctx: ToolCtx, blob: Blob, action: string, tabId: any, fallbackExt = 'png'): Promise<Record<string, any>> {
 	const { eda, host } = ctx;
-	const ext = MIME_EXT[blob.type] || 'png';
-	const fileName = String(optionalArg(ctx.args, 'fileName', `take_screenshot-${Date.now()}.${ext}`));
+	const ext = MIME_EXT[blob.type] || fallbackExt;
+	const fileName = String(optionalArg(ctx.args, 'fileName', `${action}-${Date.now()}.${ext}`));
 	const path = String(optionalArg(ctx.args, 'path', ''));
 	const isClient = !!eda.sys_Environment?.isClient?.();
 	if (isClient && path && has(eda, 'sys_FileSystem', 'saveFileToFileSystem')) {
@@ -24,7 +24,7 @@ async function saveImage(ctx: ToolCtx, blob: Blob, action: string, tabId: any): 
 		}
 		const okResult = await eda.sys_FileSystem.saveFileToFileSystem(path, file, fileName);
 		if (!okResult) {
-			throw new ToolError('SAVE_FAILED', `failed to write the take_screenshot: ${path} (may already exist; pass overwrite: true)`);
+			throw new ToolError('SAVE_FAILED', `failed to write the image: ${path} (may already exist; pass overwrite: true)`);
 		}
 		return { saved: true, path, fileName, bytes: blob.size };
 	}
@@ -42,7 +42,7 @@ async function saveImage(ctx: ToolCtx, blob: Blob, action: string, tabId: any): 
 		mime: encoded.mime,
 		base64: encoded.base64,
 		tabId: tabId ?? null,
-		note: 'the take_screenshot is returned as base64 (browser edition or no path given) — write it with your own filesystem; over 256KB the result goes to a blobs file, parse the JSON and decode',
+		note: 'the image is returned as base64 (browser edition or no path given) — write it with your own filesystem; over 256KB the result goes to a blobs file, parse the JSON and decode',
 	};
 }
 
@@ -106,6 +106,100 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const saved = await saveImage(ctx, blob, action, tabId);
 			return ok(action, { ...saved, previewType: action === 'take_screenshot_3d' ? '3d' : '2d', previewTabId: action === 'take_screenshot_3d' ? tabId : null }, warnings);
 		}
+		case 'render_page': {
+			// 原理图渲染图：sch_Document.renderRegion（Source 信封，v4.1.83+；要求工程已在前端打开，图页不必激活）
+			if (!has(eda, 'sch_Document', 'renderRegion')) {
+				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks sch_Document.renderRegion (v4.1.83+)');
+			}
+			const projectInfo = await eda.dmt_Project?.getCurrentProjectInfo?.();
+			if (!projectInfo?.uuid) {
+				throw new ToolError('PROJECT_NOT_FOUND', 'no project is open in the editor; open one with eda_project open_project');
+			}
+			// 目标图页：page 名称 / UUID；缺省取当前激活的原理图页
+			let pageArg = args.page ? String(args.page) : '';
+			if (!pageArg) {
+				const doc = await currentDocument(eda);
+				if (doc && Number(doc.documentType) === DOC_TYPE_SCHEMATIC_PAGE && (doc.uuid || doc.name)) {
+					pageArg = String(doc.uuid || doc.name);
+				}
+				else {
+					throw new ToolError('DOC_NOT_ACTIVE', 'render_page needs a target schematic page: pass page (name / UUID) or activate the page first');
+				}
+			}
+			const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+			const allPages = Array.isArray(pages) ? pages : [];
+			const matched = allPages.filter((page: any) => page.uuid === pageArg || page.name === pageArg);
+			if (matched.length === 0) {
+				throw new ToolError('PAGE_NOT_FOUND', `page "${pageArg}" not found; available pages: ${JSON.stringify(allPages.map((page: any) => page.name))}`);
+			}
+			if (matched.length > 1) {
+				throw new ToolError('AMBIGUOUS_PAGE', `duplicate page names; specify by uuid: ${JSON.stringify(matched.map((page: any) => ({ uuid: page.uuid, name: page.name })))}`);
+			}
+			const pageItem = matched[0];
+			let schematicName: string | null = pageItem.parentSchematicName ?? null;
+			if (!schematicName && pageItem.parentSchematicUuid && has(eda, 'dmt_Schematic', 'getSchematicInfo')) {
+				const schInfo = await eda.dmt_Schematic.getSchematicInfo(pageItem.parentSchematicUuid);
+				schematicName = schInfo?.name ?? null;
+			}
+			if (!schematicName) {
+				throw new ToolError('PAGE_NOT_FOUND', `parent schematic of page "${pageItem.name}" is not resolvable`);
+			}
+			// 区域：显式 x1/y1/x2/y2，否则按器件坐标自动拟合（+100 边距，单位 10mil；空页回退 A4 整页）
+			const A4 = { minX: 0, minY: 0, maxX: 1170, maxY: 825 };
+			let region: { minX: number; minY: number; maxX: number; maxY: number };
+			const coords = [args.x1, args.y1, args.x2, args.y2].map(Number);
+			if (coords.every(value => Number.isFinite(value))) {
+				region = {
+					minX: Math.min(coords[0], coords[2]),
+					minY: Math.min(coords[1], coords[3]),
+					maxX: Math.max(coords[0], coords[2]),
+					maxY: Math.max(coords[1], coords[3]),
+				};
+			}
+			else if (coords.some(value => Number.isFinite(value))) {
+				throw new ToolError('INVALID_PARAM', 'render_page region requires all of x1 / y1 / x2 / y2');
+			}
+			else {
+				const components = await eda.sch_PrimitiveComponent.getAll();
+				const items = Array.isArray(components) ? components : [];
+				const xs: number[] = [];
+				const ys: number[] = [];
+				for (const comp of items) {
+					const x = Number(typeof comp?.getState_X === 'function' ? comp.getState_X() : comp?.x);
+					const y = Number(typeof comp?.getState_Y === 'function' ? comp.getState_Y() : comp?.y);
+					if (Number.isFinite(x) && Number.isFinite(y)) {
+						xs.push(x);
+						ys.push(y);
+					}
+				}
+				region = xs.length > 0
+					? { minX: Math.min(...xs) - 100, minY: Math.min(...ys) - 100, maxX: Math.max(...xs) + 100, maxY: Math.max(...ys) + 100 }
+					: A4;
+				warnings.push('region omitted: auto-fitted to the component bounding box (+100 margin, 10mil units); pass x1 / y1 / x2 / y2 for an exact area');
+			}
+			const format = args.format === 'svg' ? 'svg' : 'png';
+			const widthValue = Number(args.width);
+			const width = Number.isFinite(widthValue) && widthValue > 0 ? widthValue : undefined;
+			const rendered = await eda.sch_Document.renderRegion({
+				projectId: projectInfo.uuid,
+				schematicName,
+				pageName: pageItem.name,
+				region,
+				width,
+				format,
+			});
+			if (!rendered || rendered.ok !== true) {
+				const code = String(rendered?.error?.code || 'RENDER_FAILED');
+				const message = String(rendered?.error?.message || 'renderRegion returned no file');
+				throw new ToolError(code, `${message} (the project must be open in the editor)`);
+			}
+			const file = rendered.value;
+			if (!file || (typeof Blob !== 'undefined' && file instanceof Blob && file.size === 0)) {
+				throw new ToolError('RENDER_FAILED', 'renderRegion returned an empty file');
+			}
+			const saved = await saveImage(ctx, file, action, null, format === 'svg' ? 'svg' : 'png');
+			return ok(action, { ...saved, previewType: 'render', format, region, page: pageItem.name, schematicName }, warnings);
+		}
 		case 'zoom_to_all':
 		case 'zoom_to_selected': {
 			const method = action === 'zoom_to_all' ? 'zoomToAllPrimitives' : 'zoomToSelectedPrimitives';
@@ -129,6 +223,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			return ok(action, { zoomed: true, region, raw: result ?? null, tabId });
 		}
 		default:
-			throw new ToolError('UNKNOWN_ACTION', `eda_view does not support action ${action} (take_screenshot / take_screenshot_3d / zoom_to_all / zoom_to_region / zoom_to_selected)`);
+			throw new ToolError('UNKNOWN_ACTION', `eda_view does not support action ${action} (take_screenshot / take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_selected)`);
 	}
 }

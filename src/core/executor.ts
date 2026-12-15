@@ -21,7 +21,7 @@ import { handle as pcbHandle } from './pcb';
 import { handle as projectHandle } from './project';
 import { MAX_LIST_ITEMS, MAX_RESULT_BYTES } from './protocol';
 import { handle as schematicHandle } from './schematic';
-import { ToolError, withCommandGroup } from './tool-kit';
+import { ToolError } from './tool-kit';
 import { handle as viewHandle } from './view';
 
 export interface ExecutorDeps {
@@ -274,38 +274,6 @@ export class EdaExecutor {
 				return orderHandle(ctx);
 			case 'eda_call':
 				return this.call(args.className, args.method, Array.isArray(args.args) ? args.args : []);
-			case 'eda_batch': {
-				const calls = Array.isArray(args.calls) ? args.calls : [];
-				const stopOnError = args.stopOnError !== false;
-				const results: any[] = [];
-				const warnings: string[] = [];
-				const runCalls = async () => {
-					for (let index = 0; index < calls.length; index++) {
-						const call = calls[index];
-						try {
-							results.push({ index, ok: true, value: toPlain(await this.call(call.className, call.method, Array.isArray(call.args) ? call.args : [])) });
-						}
-						catch (error) {
-							results.push({ index, ok: false, error: String((error as any)?.message || error) });
-							if (stopOnError) {
-								break;
-							}
-						}
-					}
-				};
-				// commandGroup 原子批量（§4.6）：仅 PCB 场景生效；原理图忽略并给 warning
-				if (args.commandGroup === true) {
-					const group = await withCommandGroup(this.eda, runCalls).catch(async (error) => {
-						// commandGroup 内失败已回滚：结果里保留已执行项，但标记整体回滚
-						warnings.push(`commandGroup rolled back: ${String((error as any)?.message || error)}`);
-						results.length = 0;
-						return { grouped: false, rolledBack: true };
-					});
-					return { results, executed: results.length, total: calls.length, grouped: group.grouped, rolledBack: group.rolledBack, warnings };
-				}
-				await runCalls();
-				return { results, executed: results.length, total: calls.length };
-			}
 			case 'eda_script': {
 				const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 				const fn = new AsyncFunction('eda', String(args.code || ''));

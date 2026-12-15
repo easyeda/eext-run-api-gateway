@@ -112,7 +112,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		const saved = await saveRaw(ctx, raw, String(optionalArg(args, 'fileName', `${method}-${Date.now()}.bin`)), String(optionalArg(args, 'path', '')), optionalArg(args, 'overwrite', false));
 		return ok(action, { ...saved, className, method });
 	}
-	const preset = PRESETS[action.replace(/^export_/, '')];
+	const kind = action.replace(/^export_/, '');
+	const preset = PRESETS[kind];
 	if (!preset) {
 		throw new ToolError('UNKNOWN_ACTION', `eda_export does not support action ${action} (export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist / save_file)`);
 	}
@@ -122,20 +123,20 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	if (!mapping) {
 		// 没有激活文档，或该导出在当前文档类型下没有接口：按类型给明确错误
 		if (docType === DOC_TYPE_PCB) {
-			throw new ToolError('DOC_TYPE_MISMATCH', `exporting ${action} has no PCB interface; the active document is a PCB`);
+			throw new ToolError('DOC_TYPE_MISMATCH', `exporting ${kind} has no PCB interface; the active document is a PCB`);
 		}
 		if (docType === DOC_TYPE_SCHEMATIC_PAGE) {
-			throw new ToolError('DOC_TYPE_MISMATCH', `exporting ${action} requires an active PCB; the active document is a schematic`);
+			throw new ToolError('DOC_TYPE_MISMATCH', `exporting ${kind} requires an active PCB; the active document is a schematic`);
 		}
-		throw new ToolError('DOC_NOT_ACTIVE', `exporting ${action} requires an open, active schematic / PCB (gerber / pick_place / step are PCB-only)`);
+		throw new ToolError('DOC_NOT_ACTIVE', `exporting ${kind} requires an open, active schematic / PCB (gerber / pick_place / step are PCB-only)`);
 	}
 	const raw = await callMethod(ctx.eda, mapping.path, mapping.method, mapping.args(args));
-	const saved = await saveRaw(ctx, raw, exportFileName(action.replace(/^export_/, ''), args), String(optionalArg(args, 'path', '')), optionalArg(args, 'overwrite', false));
+	const saved = await saveRaw(ctx, raw, exportFileName(kind, args), String(optionalArg(args, 'path', '')), optionalArg(args, 'overwrite', false));
 	const warnings: string[] = [];
-	if (action === 'bom' || action === 'pick_place') {
+	if (kind === 'bom' || kind === 'pick_place') {
 		warnings.push('BOM / pick-and-place files are UTF-16 LE + TSV (with BOM); parsing as UTF-8 / comma-separated produces garbage');
 	}
-	if (action === 'gerber') {
+	if (kind === 'gerber') {
 		warnings.push('Gerber returns the one-click zip (mm, 4:5, layers in use + drill layers)');
 	}
 	return ok(action, { ...saved, source: mapping.path }, warnings);

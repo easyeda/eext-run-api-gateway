@@ -75,7 +75,7 @@ easyeda-api 后续更新会移除旧版 Run API Gateway 的说明和脚本，并
 文件
 ----
 bridge.mjs              桥接服务（单文件、零依赖）
-config.json             端口、CORS、超时等配置
+config.json             端口、CORS、超时、Agent 识别名单（agentNames）等配置
 start-gateway.bat       Windows 启动脚本
 start-gateway.sh        macOS / Linux 启动脚本
 stop.bat / stop.sh      停止服务（Windows / macOS 与 Linux）

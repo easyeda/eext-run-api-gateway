@@ -52,7 +52,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 
 	// 选择 ManufactureData 侧：layout 强制走 PCB；原理图的元件 / SMT 用 sch 侧
 	let side: 'pcb' | 'sch' | null = null;
-	if (action === 'layout') {
+	if (orderType === 'layout') {
 		side = 'pcb';
 	}
 	else {
@@ -74,7 +74,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	}
 
 	// layout + 当前是原理图：经 Board 关联找到 PCB 并自动激活（§3.5 例外）
-	if (action === 'layout') {
+	if (orderType === 'layout') {
 		const doc = await currentDocument(eda);
 		if (!doc || Number(doc.documentType) !== DOC_TYPE_PCB) {
 			let pcbName: string | null = null;
