@@ -180,7 +180,7 @@ stdio 会先找正在运行的本地服务；找不到时自动在后台拉起�
 | 工具 | 说明 |
 |---|---|
 | `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
-| `eda_project` | 工程域：`get_status` / `list_projects` / `create_project`（从 0 建工程，默认带一块 Board：原理图页 + PCB）/ `open_project` / `open_page`（返回 tabId）/ `save_document` / `close_document` |
+| `eda_project` | 工程域：`get_status` / `list_projects` / `create_project`（从 0 建工程；创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board）/ `open_project` / `open_page`（返回 tabId）/ `save_document` / `close_document` |
 | `eda_api` | 查 API 文档：`query` 关键字检索；`className` / `methodName` 渐进查签名（兜底调用前使用） |
 | `eda_library` | 库：`list_libraries` / `search_devices`（支持 lcsc；结果带 supplierId / symbol / footprint）/ `batch_search_devices`（多关键词一次查，v4.1.103+）/ `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol`（含向导几何）/ `get_source` / `update_source` / `modify_entry` / `render_entry` |
 | `eda_call` | 单次底层调用（兜底，先查 API） |

@@ -10,7 +10,7 @@
 | 工具 | 功能点 |
 |---|---|
 | `eda_context` | 一次返回：`runtime`（desktop/browser）、EDA 版本、`isClient`/`isWeb`、`privateEdition`/`edition`、`mode`、`capabilities`（systemApi/saveFile）、画布 `selection`、环境 `note`；无参数 |
-| `eda_project` | `get_status`（当前工程 / 已打开文档与激活 tabId / 图页列表 / Board 关联）、`list_projects`（多团队工程列表）、`create_project`（从 0 建工程，默认连建一块 Board：原理图页 + PCB）、`open_project`（按名称 / UUID）、`open_page`（按名称开图页）、`save_document`、`close_document`（内置 persist 等待） |
+| `eda_project` | `get_status`（当前工程 / 已打开文档与激活 tabId / 图页列表 / Board 关联）、`list_projects`（多团队工程列表）、`create_project`（从 0 建工程，创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board）、`open_project`（按名称 / UUID）、`open_page`（按名称开图页）、`save_document`、`close_document`（内置 persist 等待） |
 | `eda_api` | `query` 关键字检索（桥接侧应答）、命名空间总览、类方法列表、方法签名 / 参数 / 枚举 / 示例 |
 | `eda_library` | `list_libraries`（可用库列表）、`search_devices`（器件，scope：system / personal / all-user / library / project，支持 lcsc）、`batch_search_devices`（多关键词一次查，按词分组返回 total / offset 分页，v4.1.103+）、`search_footprints`（封装搜索）、`search_models3d`（3D 模型搜索）、`bind_footprint`、`bind_model3d`（器件 / 封装）、`copy_entry`（复制到工程库等可写库）、`create_device / create_footprint / create_symbol`（骨架 + 符号 / 封装几何：标准封装走向导、异形走文档源码，贴图工作流）、`get_source / update_source`（读回 / 写回库条目文档源码）、`modify_entry`（名称 / 描述 / 参数等属性级）、`render_entry`（符号 / 封装渲染图，`getRenderImage`） |
 | `eda_call` | 单次 `eda.<className>.<method>(...args)`；`intent` 审计；`toPlain` 规范化；超 256KB 走 blobs 文件 |
@@ -131,8 +131,9 @@
 - `list_projects`：`dmt_Team.getAllTeamsInfo()` → 每个 `team.uuid` 调 `getAllProjectsUuid(team.uuid)` → `getProjectInfo(uuid)`
 - `create_project`：
   - `dmt_Project.createProject(friendlyName, projectName?, teamUuid?, folderUuid?, description?, collaborationMode?, fileFormat?)` → 工程 uuid；`fileFormat` 只接受枚举值 `eprj3` / `eprj2`（不是成员名），其他值返回 `INVALID_PARAM`；**按 EDA 内置 API 文档（4.1.128 半离线实测：传 `eprj2` 生成 `.eprj2` 文件），`fileFormat` 仅在客户端半离线 / 全离线模式下生效**，在线模式与浏览器版工程存云端、格式由服务端决定，此时工具丢弃 `fileFormat`、不传给 `createProject`，并附 warning（不报错，工程照常创建）；API 不存在时 `UNSUPPORTED_IN_VERSION`，创建失败 / 无 uuid 返回 `PROJECT_CREATE_FAILED`
-  - 新建工程**不含任何文档**：工程树异步刷新，先 `waitForReady()`（v4.1.79+，缺失时回读轮询）再回读 `getProjectInfo(uuid)`（15s）；`createProject` 不保证自动激活，未激活时 `openProject(uuid)` 切过去
-  - `withBoard` 默认 `true`：`dmt_Board.createBoard()` 自动带一对关联原理图 / PCB，返回板子名称；随后按 `parentBoardName` 解析 `schematicUuid` / `pcbUuid`，按 `parentSchematicUuid` 解析 `pageUuid`；板子自带的原理图没有图页时用 `dmt_Schematic.createSchematicPage(schematicUuid)` 补一个，保证后续画图有落点
+  - 工程树异步刷新，先 `waitForReady()`（v4.1.79+，缺失时回读轮询）再回读 `getProjectInfo(uuid)`（15s）；`createProject` 不保证自动激活，未激活时 `openProject(uuid)` 切过去
+  - **新建工程后先读文档列表**（`dmt_Board.getAllBoardsInfo` / `dmt_Schematic.getAllSchematicsInfo` / `dmt_Pcb.getAllPcbsInfo` / `dmt_Panel.getAllPanelsInfo` / `dmt_Schematic.getAllSchematicPagesInfo`，最多轮询 12s 等异步刷新）：在线 / 浏览器版新建工程**默认就带一块 Board + 原理图 + PCB + 面板**，此时直接复用 `board.schematic` / `board.pcb`（及其图页），**不再调用 `createBoard`**，避免重复建板子 / 原理图 / PCB
+  - `withBoard` 默认 `true`：仅当文档列表里没有任何板子 / 原理图 / PCB 时（部分离线客户端新建空工程），才 `dmt_Board.createBoard()` 自动带一对关联原理图 / PCB；随后按 `parentBoardName` 解析 `schematicUuid` / `pcbUuid`，按 `parentSchematicUuid` 解析 `pageUuid`；原理图没有图页时用 `dmt_Schematic.createSchematicPage(schematicUuid)` 补一个，保证后续画图有落点
 - `open_project`：按名称 / UUID 匹配 `dmt_Project.openProject`
 - `open_page`：`getAllSchematicPagesInfo()` / `getAllPcbsInfo()` 按名称取图页 UUID，再 `openDocument`
 - `save_document`：`sch_Document.save()` / `pcb_Document.save()`
@@ -164,11 +165,13 @@
 {
   "created": true,
   "project": { "uuid": "...", "name": "gateway-test", "friendlyName": "Gateway-Test-20261216", "team": "个人" },
-  "board": { "name": "Board1", "schematicUuid": "...", "pcbUuid": "...", "pageUuid": "..." }
+  "board": { "name": "Board1", "schematicUuid": "...", "pcbUuid": "...", "pageUuid": "..." },
+  "createdBoard": false,
+  "documents": { "boards": [{ "name": "Board1", "schematicUuid": "...", "pcbUuid": "..." }], "schematics": [{ "name": "Schematic1", "uuid": "...", "pageCount": 1, "parentBoardName": "Board1" }], "pcbs": [{ "name": "PCB1", "uuid": "...", "parentBoardName": "Board1" }], "panels": [{ "name": "Panel1", "uuid": "..." }], "pages": [{ "name": "P1", "uuid": "...", "parentSchematicUuid": "..." }] }
 }
 ```
 
-`board` 在 `withBoard: false` 或版本不支持 `createBoard` 时为 `null`（后者附 warning）；工程树尚未刷新完成时 `project` / `board` 字段可能为空并附「稍后重试 get_status」warning，不算失败。
+`createdBoard` 表示本次是否真的新建了 Board（`false` = 复用了新工程自带的文档）；`documents` 是创建后读到的工程文档快照。`board` 在 `withBoard: false` 或工程里没有任何可用文档（且版本不支持 `createBoard`）时为 `null`（后者附 warning）；工程树尚未刷新完成时 `project` / `board` 字段可能为空并附「稍后重试 get_status」warning，不算失败。
 
 边界：
 
@@ -176,7 +179,8 @@
 - 名称重复时返回候选列表，让 Agent 选择，不自动猜。
 - `create_project` 的 `fileFormat` 只对半离线 / 全离线客户端生效；在线模式与浏览器版工程存云端、格式由服务端决定，传了也不生效——工具忽略该参数并附 warning。离线模式下即使返回了工程 uuid 也不代表指定格式已落地，需核对生成文件扩展名（API 文档原话）。
 - `create_project` 的 `name`（friendlyName）必须唯一；重名 / 离线 / 只读时 `createProject` 返回空 uuid，工具报 `PROJECT_CREATE_FAILED`，不重试也不改去打开同名工程。
-- 新建工程没有文档；`withBoard: true` 依赖 `dmt_Board.createBoard`，版本缺失时只给 warning，不静默伪造文档。
+- 在线 / 浏览器版新建工程默认自带 Board + 原理图 + PCB + 面板，工具创建后先读文档列表并复用，**不会重复创建**；`withBoard: true` 只在工程没有任何板子 / 原理图 / PCB 时才调用 `dmt_Board.createBoard`（版本缺失时只给 warning，不静默伪造文档）。
+- 复用已有文档时，若 Board 的原理图 / PCB 还没解析出来（工程树异步刷新），工具会附 warning 并返回已找到的部分，不会为了补齐再建一套文档；原理图缺图页时才补一个图页。
 
 
 ### 3.3 `eda_api`
@@ -1391,6 +1395,8 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 |---|---|
 | `eda_project list_projects` 多团队 | 返回个人 + 团队工程，不遗漏 |
 | `eda_project create_project` 默认 `withBoard` | 工程 uuid 非空；Board 带原理图 / PCB / 图页；`get_status` 切换成功 |
+| `eda_project create_project` 自带文档（在线 / 浏览器版） | `createdBoard: false`；文档列表里只有 1 块板 / 1 个原理图 / 1 个 PCB / 1 个面板，没有重复；`board.schematicUuid` / `pcbUuid` / `pageUuid` 非空 |
+| `eda_project create_project` 空工程（无文档） | `createdBoard: true`，`board` 字段完整；文档列表出现新建的板子 |
 | `eda_project create_project` 重名 / 离线 | `PROJECT_CREATE_FAILED`，不重试、不打开同名工程 |
 | `eda_project create_project` `fileFormat` 非法 | `INVALID_PARAM`（只接受 `eprj3` / `eprj2`） |
 | `eda_project create_project` 在线模式传 `fileFormat` | 忽略该参数并附 warning，工程正常创建，不传 `fileFormat` 给 `createProject` |
@@ -1520,7 +1526,7 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 |---|---|---|
 | `get_status` | `dmt_Project.getCurrentProjectInfo` + `dmt_Schematic.getAllSchematicPagesInfo` / `dmt_Pcb.getAllPcbsInfo` + `dmt_Board.getCurrentBoardInfo` | ✅（Board 接口 ⚠️ 探测，缺失时 `board: null`） |
 | `list_projects` | `dmt_Team.getAllTeamsInfo` → `dmt_Project.getAllProjectsUuid(teamUuid)` → `getProjectInfo` | ✅ |
-| `create_project` | `dmt_Project.createProject`（含 `fileFormat` 枚举 `eprj3` / `eprj2`；在线模式 / 浏览器版不传）+ `waitForReady` 回读 + `openProject` 激活 + `dmt_Board.createBoard`（`withBoard` 默认 true）+ `createSchematicPage` 兜底 | 版本缺 `createProject` → `UNSUPPORTED_IN_VERSION`；`createBoard` 缺失只给 warning；就绪等待改回读轮询；在线模式 `fileFormat` 忽略 + warning |
+| `create_project` | `dmt_Project.createProject`（含 `fileFormat` 枚举 `eprj3` / `eprj2`；在线模式 / 浏览器版不传）+ `waitForReady` 回读 + `openProject` 激活 + 文档列表探测（`getAllBoardsInfo` / `getAllSchematicsInfo` / `getAllPcbsInfo` / `getAllPanelsInfo`，有文档直接复用）+ 无文档时才 `dmt_Board.createBoard`（`withBoard` 默认 true）+ `createSchematicPage` 兜底 | 版本缺 `createProject` → `UNSUPPORTED_IN_VERSION`；`createBoard` 缺失只给 warning；就绪等待改回读轮询；在线模式 `fileFormat` 忽略 + warning；文档列表接口缺失时退化为建 Board |
 | `open_project` | `dmt_Project.openProject`；就绪等待 v4.1.79+ `waitForReady` / `getReadyState`（beta，轮询友好） | 就绪等待改轮询 `getCurrentProjectInfo` |
 | `open_page` | 图页 UUID → `dmt_EditorControl.openDocument`；v4.1.79+ `waitForDocumentReady` | ✅ 接口本身；就绪改 `eda_context` 确认 |
 | `save_document` | `sch_Document.save` / `pcb_Document.save` | ✅ |

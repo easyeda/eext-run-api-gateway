@@ -60,6 +60,104 @@ async function listPages(eda: any): Promise<Array<{ type: string; name: string; 
 	return pages;
 }
 
+interface ProjectDocuments {
+	boards: any[];
+	schematics: any[];
+	pcbs: any[];
+	panels: any[];
+	pages: any[];
+}
+
+async function safeList(read: () => any): Promise<any[]> {
+	try {
+		const value = await read();
+		return Array.isArray(value) ? value : [];
+	}
+	catch {
+		return [];
+	}
+}
+
+/** 当前工程内的文档快照：板子 / 原理图 / PCB / 面板 / 图页 */
+async function readProjectDocuments(eda: any): Promise<ProjectDocuments> {
+	const [boards, schematics, pcbs, panels, pages] = await Promise.all([
+		safeList(() => eda.dmt_Board?.getAllBoardsInfo?.()),
+		safeList(() => eda.dmt_Schematic?.getAllSchematicsInfo?.()),
+		safeList(() => eda.dmt_Pcb?.getAllPcbsInfo?.()),
+		safeList(() => eda.dmt_Panel?.getAllPanelsInfo?.()),
+		safeList(() => eda.dmt_Schematic?.getAllSchematicPagesInfo?.()),
+	]);
+	return { boards, schematics, pcbs, panels, pages };
+}
+
+function hasProjectDocuments(documents: ProjectDocuments): boolean {
+	return documents.boards.length > 0 || documents.schematics.length > 0 || documents.pcbs.length > 0 || documents.panels.length > 0;
+}
+
+/** 工程树异步刷新：新建工程后等默认文档（板子 / 原理图 / PCB / 面板）出现 */
+async function waitForProjectDocuments(ctx: ToolCtx, timeoutMs = 12000): Promise<ProjectDocuments> {
+	let documents = await readProjectDocuments(ctx.eda);
+	if (hasProjectDocuments(documents)) {
+		return documents;
+	}
+	await poll(ctx.host, {
+		timeoutMs,
+		intervalMs: 500,
+		fn: async () => {
+			documents = await readProjectDocuments(ctx.eda);
+			return hasProjectDocuments(documents) ? { done: true, value: documents } : { done: false };
+		},
+	}).catch(() => null);
+	return documents;
+}
+
+/** 从文档列表里取一块可用的 Board（板子 → 原理图 / PCB / 图页） */
+function resolveBoard(documents: ProjectDocuments): Record<string, any> | null {
+	const board = documents.boards[0] ?? null;
+	if (board) {
+		const schematic = board.schematic && typeof board.schematic === 'object'
+			? board.schematic
+			: documents.schematics.find((item: any) => item.parentBoardName === board.name) ?? null;
+		const pcb = board.pcb && typeof board.pcb === 'object'
+			? board.pcb
+			: documents.pcbs.find((item: any) => item.parentBoardName === board.name) ?? null;
+		const pages = Array.isArray(schematic?.page) && schematic.page.length > 0
+			? schematic.page
+			: documents.pages.filter((item: any) => item.parentSchematicUuid === schematic?.uuid);
+		return {
+			name: board.name ?? null,
+			schematicUuid: schematic?.uuid ?? null,
+			pcbUuid: pcb?.uuid ?? null,
+			pageUuid: pages[0]?.uuid ?? null,
+		};
+	}
+	// 没有 Board 条目时退化为第一对原理图 / PCB（仍不重复创建）
+	const schematic = documents.schematics[0] ?? null;
+	const pcb = documents.pcbs[0] ?? null;
+	if (!schematic && !pcb) {
+		return null;
+	}
+	const pages = Array.isArray(schematic?.page) && schematic.page.length > 0
+		? schematic.page
+		: documents.pages.filter((item: any) => item.parentSchematicUuid === schematic?.uuid);
+	return {
+		name: null,
+		schematicUuid: schematic?.uuid ?? null,
+		pcbUuid: pcb?.uuid ?? null,
+		pageUuid: pages[0]?.uuid ?? null,
+	};
+}
+
+function summarizeDocuments(documents: ProjectDocuments): Record<string, any> {
+	return {
+		boards: documents.boards.map((board: any) => ({ name: board.name ?? null, schematicUuid: board.schematic?.uuid ?? null, pcbUuid: board.pcb?.uuid ?? null })),
+		schematics: documents.schematics.map((item: any) => ({ name: item.name ?? null, uuid: item.uuid ?? null, pageCount: Array.isArray(item.page) ? item.page.length : null, parentBoardName: item.parentBoardName ?? null })),
+		pcbs: documents.pcbs.map((item: any) => ({ name: item.name ?? null, uuid: item.uuid ?? null, parentBoardName: item.parentBoardName ?? null })),
+		panels: documents.panels.map((item: any) => ({ name: item.name ?? null, uuid: item.uuid ?? null })),
+		pages: documents.pages.map((item: any) => ({ name: item.name ?? null, uuid: item.uuid ?? null, parentSchematicUuid: item.parentSchematicUuid ?? null })),
+	};
+}
+
 export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	const { eda, args } = ctx;
 	const action = String(args.action || 'status');
@@ -186,10 +284,41 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			catch (error) {
 				warnings.push(`created project but failed to open it: ${String((error as any)?.message || error)}`);
 			}
-			// 新建工程不含任何文档：默认建一块 Board（自动带一对关联的原理图 / PCB）
+			// 新建工程可能自带文档（在线 / 浏览器版默认带板子 + 原理图 + PCB + 面板）：
+			// 先读文档列表，已有就复用，避免重复建板子 / 原理图 / PCB
+			let documents = await waitForProjectDocuments(ctx);
 			let board: Record<string, any> | null = null;
+			let createdBoard = false;
 			if (optionalArg(args, 'withBoard', true)) {
-				if (!has(eda, 'dmt_Board', 'createBoard')) {
+				const hasBoardDocs = documents.boards.length > 0 || documents.schematics.length > 0 || documents.pcbs.length > 0;
+				if (hasBoardDocs) {
+					const existing = resolveBoard(documents);
+					if (existing) {
+						board = existing;
+						if (existing.schematicUuid && !existing.pageUuid && has(eda, 'dmt_Schematic', 'createSchematicPage')) {
+							try {
+								const pageUuid = await eda.dmt_Schematic.createSchematicPage(existing.schematicUuid);
+								if (pageUuid) {
+									board.pageUuid = pageUuid;
+								}
+								if (has(eda, 'dmt_Project', 'waitForReady')) {
+									try {
+										await eda.dmt_Project.waitForReady();
+									}
+									catch { /* 继续 */ }
+								}
+								documents = await readProjectDocuments(eda);
+							}
+							catch (error) {
+								warnings.push(`could not create a schematic page for the existing schematic: ${String((error as any)?.message || error)}`);
+							}
+						}
+						if (!existing.schematicUuid || !existing.pcbUuid) {
+							warnings.push(`the new project already contained documents, but board "${existing.name ?? '(unnamed)'}" is incomplete (schematic / PCB not resolved); reused what was found instead of creating another board`);
+						}
+					}
+				}
+				else if (!has(eda, 'dmt_Board', 'createBoard')) {
 					warnings.push('this version lacks dmt_Board.createBoard; the project has no schematic / PCB yet — create documents in the editor first');
 				}
 				else {
@@ -197,6 +326,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					if (!boardName) {
 						throw new ToolError('BOARD_CREATE_FAILED', 'createBoard returned no board name; the project was created but has no schematic / PCB');
 					}
+					createdBoard = true;
 					if (has(eda, 'dmt_Project', 'waitForReady')) {
 						try {
 							await eda.dmt_Project.waitForReady();
@@ -204,6 +334,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 						catch { /* 回读兜底 */ }
 					}
 					await sleep(ctx.host, 1000);
+					documents = await readProjectDocuments(eda);
 					let schematicUuid: string | null = null;
 					let pcbUuid: string | null = null;
 					let pageUuid: string | null = null;
@@ -249,6 +380,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				created: true,
 				project: { uuid, name: info?.name ?? projectName ?? null, friendlyName: info?.friendlyName ?? friendlyName, team: info?.teamName ?? null },
 				board,
+				createdBoard,
+				documents: summarizeDocuments(documents),
 			}, warnings);
 		}
 		case 'open_project': {

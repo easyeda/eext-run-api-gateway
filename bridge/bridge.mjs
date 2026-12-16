@@ -794,7 +794,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_project',
-		description: 'Project-domain operations: get_status returns the current project / open documents / page list / Board association; list_projects lists projects across teams; create_project creates a project from scratch (name required; withBoard true by default also creates one Board with a linked schematic page + PCB, since a new project starts with no documents); open_project opens a project; open_page opens a page (returns tabId); save_document saves the active document; close_document closes it (waits for persist first).',
+		description: 'Project-domain operations: get_status returns the current project / open documents / page list / Board association; list_projects lists projects across teams; create_project creates a project from scratch (name required; after creation it reads the document list and reuses the default Board / schematic / PCB / panel, only creating a Board when the project has no documents; withBoard false skips that fallback); open_project opens a project; open_page opens a page (returns tabId); save_document saves the active document; close_document closes it (waits for persist first).',
 		inputSchema: {
 			type: 'object',
 			properties: {

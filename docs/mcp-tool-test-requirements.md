@@ -110,7 +110,9 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
 2. `eda_project create_project`：`name: "Gateway-Test-<年月日>"`（可加 `projectName`、`description`），
    `withBoard` 用默认 true。**不要传 `fileFormat`**：在线模式与浏览器版的工程存云端，不支持选择工程文件格式；
    离线 / 半离线客户端才可按需传 `eprj3` / `eprj2`。断言返回的 `project.uuid` 非空，`board.schematicUuid` /
-   `board.pcbUuid` / `board.pageUuid` 非空；若返回 `UNSUPPORTED_IN_VERSION`，记 SKIP 并请用户手工建空工程（报告注明人工介入）。
+   `board.pcbUuid` / `board.pageUuid` 非空；**在线 / 浏览器版新建工程默认自带 Board + 原理图 + PCB + 面板，
+   应返回 `createdBoard: false`，且 `documents` 里每类文档只有 1 个（不得重复建板子 / 原理图 / PCB）**；
+   若返回 `UNSUPPORTED_IN_VERSION`，记 SKIP 并请用户手工建空工程（报告注明人工介入）。
 3. `eda_project get_status`：确认当前工程就是刚创建的工程；`list_projects` 能在列表里找到它；
    `open_project` 再打开一次（验证切换接口）。
 4. `eda_api` + `eda_call`：调 `sys_Environment.getEditorCurrentVersion`；再分别用不存在的类、存在类+不存在方法，
