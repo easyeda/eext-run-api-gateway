@@ -82,6 +82,19 @@ export class DocService {
 		return { namespace, description: data.description, count: types.length, types };
 	}
 
+	/** sys_Help 的类名区分大小写（PCB_PrimitivePad），运行时属性名（pcb_PrimitivePad）需换成文档名 */
+	private async canonicalClassName(className: string, namespace: string): Promise<string | null> {
+		const lower = className.toLowerCase();
+		try {
+			const types = namespace === 'eda' ? (await this.overview())?.eda : (await this.help(namespace))?.types;
+			const match = (Array.isArray(types) ? types : []).find((item: any) => String(item?.name || '').toLowerCase() === lower);
+			return match?.name ? String(match.name) : null;
+		}
+		catch {
+			return null;
+		}
+	}
+
 	async classInfo(className: string, namespace = 'eda'): Promise<any> {
 		const key = `${namespace}:${className}`;
 		if (!this.classCache.has(key)) {
@@ -89,7 +102,16 @@ export class DocService {
 				this.classCache.set(key, await this.help(namespace, className));
 			}
 			catch (error) {
-				return { error: String((error as any)?.message || error), hint: 'className 必须是类型名（如 LIB_Device）；可用 eda_api({ query }) 检索。' };
+				const canonical = await this.canonicalClassName(className, namespace);
+				if (canonical && canonical !== className) {
+					try {
+						const data = await this.help(namespace, canonical);
+						this.classCache.set(key, { ...data, resolvedClassName: canonical });
+						return this.classCache.get(key);
+					}
+					catch { /* 走下面的统一错误 */ }
+				}
+				return { error: String((error as any)?.message || error), hint: `className must be the documented type name (e.g. LIB_Device / PCB_PrimitivePad); the runtime property name (lib_Device) is not accepted by sys_Help — search it with eda_api({ query })` };
 			}
 		}
 		return this.classCache.get(key);
@@ -102,7 +124,16 @@ export class DocService {
 				this.methodCache.set(key, await this.help(namespace, className, methodName));
 			}
 			catch (error) {
-				return { error: String((error as any)?.message || error), hint: '请先用 eda_api({ className, methodName }) 确认类名与方法名。' };
+				const canonical = await this.canonicalClassName(className, namespace);
+				if (canonical && canonical !== className) {
+					try {
+						const data = await this.help(namespace, canonical, methodName);
+						this.methodCache.set(key, { ...data, resolvedClassName: canonical });
+						return this.methodCache.get(key);
+					}
+					catch { /* 走下面的统一错误 */ }
+				}
+				return { error: String((error as any)?.message || error), hint: 'confirm the class / method name with eda_api({ className, methodName }) first; sys_Help requires the documented type name (LIB_Device, not lib_Device)' };
 			}
 		}
 		return this.methodCache.get(key);

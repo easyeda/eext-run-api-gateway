@@ -44,18 +44,18 @@ description: >-
 | 工具 | 用途 |
 |---|---|
 | `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
-| `eda_project` | 工程域：get_status 当前工程 / 文档 / 图页 / Board；list_projects / create_project（从 0 建工程；创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board）/ open_project / open_page（返回 tabId）/ save_document / close_document |
-| `eda_api` | 查 API 文档：`query` 关键字检索（桥接侧直答）；className / methodName 渐进查签名（只有兜底调用前需要） |
-| `eda_library` | 库：list_libraries / search_devices（scope: system/personal/all-user/library/project，system 支持 lcsc）/ batch_search_devices（多关键词一次查，v4.1.103+，分组带 total / offset 分页）/ search_footprints / search_models3d / bind_footprint / bind_model3d / copy_entry / create_device / create_footprint / create_symbol（骨架 + 向导或文档源码几何）/ get_source / update_source / modify_entry / render_entry（**不含放置**）。器件结果字段：libraryUuid / uuid / name / description / supplierId / symbol / footprint / model3D；空结果返回 `devices: []` |
+| `eda_project` | 工程域：get_status 当前工程 / 文档 / 图页 / Board；list_projects（`limit` 默认 200、单次上限 200，更多用 `offset` 分页并看返回的 `hasMore` / `nextOffset`——只读本页工程的属性，深 offset 不再从头扫描；浏览器版一次读几百个会拖垮心跳，工具按 15s 预算截断并给出 `nextOffset`，照它继续翻页即可；`total` 是范围内的工程总数；单个工程读取失败只告警不中断）/ create_project（从 0 建工程；创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board）/ open_project / open_page（优先按 `uuid` 匹配，再按名称；返回 tabId）/ save_document / close_document |
+| `eda_api` | 查 API 文档：`query` 关键字检索（桥接侧直答）；className / methodName 渐进查签名（只有兜底调用前需要）。`className` 用文档类型名（`LIB_Device` / `PCB_PrimitivePad`），运行时属性名（`lib_Device`）会尽力按大小写不敏感解析并回 `resolvedClassName` |
+| `eda_library` | 库：list_libraries / search_devices（scope: system/personal/all-user/library/project，system 支持 lcsc）/ batch_search_devices（多关键词一次查，v4.1.103+，分组带 total / offset 分页）/ search_footprints / search_models3d / bind_footprint / bind_model3d / copy_entry（复制到工程库 / 可写库；**浏览器版 `lib_*.copy` 会阻塞渲染器并拖断扩展连接，工具直接返回 `UNSUPPORTED_IN_BROWSER`**，改用桌面客户端或 create_* + get_source / update_source；只是放置器件不需要复制；确要尝试可传 `allowUnstable: true`）/ create_device / create_footprint / create_symbol（骨架 + 向导或文档源码几何）/ get_source / update_source（3.0 efoo 源码，类方法直读写、浏览器版可用；**无论接口返回什么都回读比对**：内容未变化返回 `ok` + `updated:false` + `unchanged:true`（no-op，不要重试），落库内容与提交内容不一致一律报 `UPDATE_FAILED`（不会把 `updated:true` 的伪成功当通过）；读到的 DOCHEAD 与请求条目 uuid 不一致时报 `SOURCE_MISMATCH`，不要改写）/ modify_entry（设备属性按 ILIB_DeviceModifyProperty 结构组装：designator / addIntoBom / addIntoPcb / manufacturer 等走顶层，其余键进 property.otherProperty，`Description` / `Name` 自动映射到 description / name；**每个提交的键都回读比对**，没落库报 `MODIFY_FAILED`，不再伪成功）/ render_entry（kind: symbol / footprint / device（按关联解析），**不含放置**；浏览器版渲染 symbol 会阻塞渲染器并导致扩展掉线，返回 `UNSUPPORTED_IN_BROWSER`，改用桌面客户端或放置后 `eda_view take_screenshot`）。器件结果字段：libraryUuid / uuid / name / description / supplierId / symbol / footprint / model3D；空结果返回 `devices: []` |
 | `eda_call` | 单次底层调用（兜底，先查 API） |
 | `eda_script` | 异步函数体兜底（120s 超时；File/Blob 返回摘要，内容转 base64；抛错返回 `SCRIPT_ERROR` 并带脚本行号 `line N:M`） |
-| `eda_pcb` | PCB：get_snapshot（组件带 primitiveId，含 outlineIds）/ set_outline（replaceExisting 清理全部 layer 11 板框并返回 deletedIds）/ add_pour / add_fill / get_stackup / set_layers / set_stackup / place_component（放置库器件）/ move_components（自动重建覆铜）/ route_tracks / start_auto_route（默认 optimization 1，返回 trackCount / viaCount / unroutedCount）/ add_vias / set_designator（位号文字位置旋转）/ delete_primitives（自动重建覆铜）/ import_changes（原理图→PCB，重复位号告警）/ commit_command_group（提交遗留命令组） |
-| `eda_schematic` | 原理图：get_snapshot（含引脚）/ place_component（放置库器件）/ move_components / add_wires / add_net_label（v4+）/ add_net_flag / set_page_size / set_designator（改名 + 位号文字位置旋转）/ delete_primitives / import_changes（PCB→原理图） |
-| `eda_check` | 验证（只读）：get_netlist / run_drc（schematic / pcb）/ get_unrouted |
-| `eda_export` | 文件落盘：export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist 预设 + save_file 任意接口兜底 |
+| `eda_pcb` | PCB：get_snapshot（组件带 primitiveId，含 outlineIds）/ set_outline（板框可为闭合 polyline 或板框层独立 line，两种形态都会被识别 / 删除 / 回读；polyline 回读不到时自动改画独立 line，`createdAs` 返回 `polyline` 或 `lines`；replaceExisting 清理全部 layer 11 板框，返回 createdAs / deletedIds / outlineIds，没有新板框报 OUTLINE_FAILED）/ add_pour / add_fill / get_stackup / set_layers / set_stackup（必须传 `get_stackup` 读回的**整份**非空 layers 数组再改条目，单独传 thickness 报 `INVALID_PARAM`；回读未变化带 warning）/ place_component（放置库器件）/ move_components（自动重建覆铜）/ route_tracks / start_auto_route（默认 optimization 1，返回 trackCount / viaCount / unroutedCount）/ add_vias / set_designator（位号文字位置旋转）/ delete_primitives（自动重建覆铜）/ import_changes（原理图→PCB，重复位号告警；导入后轮询回读器件列表，仍为空会 warning——不要立刻重导，先 get_snapshot 确认，否则器件重复）/ commit_command_group（提交遗留命令组） |
+| `eda_schematic` | 原理图：get_snapshot（含引脚；无位号的电源标志 / 端口单列在 `otherPrimitives`，不再混入 `components`）/ place_component（Source add：自动解析 projectId / schematicName / pageName 并从库解析器件名，可传 name / rotation / mirror / subPartName；Source 失败自动降级画布 create）/ move_components / add_wires（Source add，自动解析上下文；Source **不做吸附**，端点不落在引脚端点上就是悬空线，返回带 warning）/ add_net_label（v4+）/ add_net_flag / set_page_size（API 新建图页无明细表，会报 PAGE_TITLE_BLOCK_NOT_READY）/ set_designator（改名 + 位号文字位置旋转）/ delete_primitives / import_changes（**PCB→原理图全量重导**，会替换原理图侧内容；把原理图改动同步到 PCB 请用 `eda_pcb import_changes`。返回 netsBefore / netsAfter / wiresBefore / wiresAfter，丢线时附 warning；componentCount 只算真实器件） |
+| `eda_check` | 验证（只读）：get_netlist（空网表返回 `empty:true` + warning：只有 `PROTEL NETLIST 2.0` 这类格式头也算空，说明还没有任何引脚连上网络）/ run_drc（schematic / pcb；旧版 / 分组结果里除 warn 外一律计 error，`state:"failed"` 之类不会被算通过）/ get_unrouted（v4.1.93+ 分页读 `getRatlines`，只在飞线计算 inactive 时启动一次计算，返回 `unroutedCount` / `truncated`） |
+| `eda_export` | 文件落盘：export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist（`format` 是网表类型，作为 `getNetlistFile` 的**第二个**参数）预设；BOM / 坐标的 `format` 只能是 `csv`（默认）或 `xlsx`，传网表类型（如 `JLCEDA`）返回 `INVALID_PARAM`——浏览器版非法 fileType 会拖断连接；另加 save_file 任意接口兜底（类名大小写不敏感，`PCB_ManufactureData` 与 `pcb_ManufactureData` 等价） |
 | `eda_task` | 按 taskId 查任务状态；响应丢失 / TASK_TIMEOUT 后取回迟到结果 |
-| `eda_view` | take_screenshot（2D）/ take_screenshot_3d（3D 预览，v4.1.112+）/ render_page（原理图渲染图 png / svg，v4.1.83+，图页不必激活）/ zoom_* |
-| `eda_order` | 下单：order_pcb / order_smt / order_components / order_layout / order_shell3d；默认只回 URL，不自动打开不自动提交 |
+| `eda_view` | take_screenshot（2D）/ take_screenshot_3d（3D 预览，v4.1.112+）/ render_page（原理图渲染图 png / svg，v4.1.83+；renderRegion 与区域自动拟合都读「当前激活图页」，工具会先打开目标页再渲染，仍报未激活时再重试一次）/ zoom_* |
+| `eda_order` | 下单：order_pcb / order_smt / order_components / order_layout；默认只回 URL，不自动打开不自动提交 |
 
 服务目录：`<把这里改成你所在 Agent 工具的默认 MCP / 服务目录>`
 
@@ -125,7 +125,7 @@ Header:     Authorization: Bearer <token>
 | `lib_Device.batchSearchDevices` | ❌ | 4.1.103+ | `lib_Device.search(key, libraryUuid)` |
 | `lib_Device/Footprint/Symbol.create` / `copy` / `modify`（beta） | ⚠️ 现场查 | ✅ 4.1.128 实测 | 探测失败返回 UNSUPPORTED_IN_VERSION |
 | `generateFootprintByWizard` / `generateSymbolByWizard` | ❌ | 4.1.109+ | `get_source` + `update_source` 改写文档源码 |
-| `getDocumentSource` / `updateDocumentSource` / `getRenderImage`（beta） | ⚠️ 现场查 | ✅ 4.1.128 实测 | render 不可用时 place + 截图 |
+| `getDocumentSource` / `updateDocumentSource` / `getRenderImage`（beta） | ⚠️ 现场查 | ✅ 4.1.128 实测 | render 不可用时 place + 截图；浏览器版渲染 **symbol** 会阻塞渲染器并掉线（工具直接返回 UNSUPPORTED_IN_BROWSER，只放行 footprint）；`getDocumentSource` 的 DOCHEAD 里 uuid 与请求条目不一致时报 SOURCE_MISMATCH |
 | `sch_Netlist.getNetlist` | ✅ | ✅ | 枚举值仍要现场查 |
 | `sch_Drc.check` | ✅ | ✅ | — |
 | `pcb_Drc.checkDetailed` | ❌ | 4.1.93+ | 回退 `pcb_Drc.check`（工具自动做） |
@@ -202,8 +202,11 @@ Header:     Authorization: Bearer <token>
 - **连线**：线段只能水平 / 垂直；只有引脚是端点才连接；交叉不算连接；不同网络端点重合会串网
   （实测 VCC_5V 与 USB1_VBUS 短接）。写线后 `eda_check get_netlist` 逐引脚核对。
 - **引脚几何**：v4.1.91+ `SCH_SourcePin.getGeometry`；更早用 `sch_PrimitiveComponent.getAllPinsByPrimitiveId(id)`。
-- **放置器件**：`eda_schematic place_component`（v4.1.83+ 走 Source add，更早自动降级画布 create）；
-  不要硬编码 `libraryUuid` / 器件名，先用 `eda_library search`。
+- **放置器件**：`eda_schematic place_component`（v4.1.83+ 走 Source add：先 `lib_Device.get` 解析器件名，再解析
+  projectId / schematicName / pageName；Source 报错时自动降级画布 `sch_PrimitiveComponent.create`，两条路都失败才报
+  PLACE_FAILED）；不要硬编码 `libraryUuid` / 器件名，先用 `eda_library search`。
+- **连线不吸附**：`sch_SourcePrimitiveWire.add` 不做端点吸附，两端必须**精确**落在引脚端点上；工具对没连上网络的线
+  返回 `net: null` 并带 warning，这种线不会出现在 `get_netlist` 里，必须按 `get_snapshot` 的引脚坐标重新画。
 - **位号**：改名用 `set_designator` 的 `to`（整批唯一性校验）；**位号文字**的位置 / 旋转用同动作的
   `x / y / rotation`（底层是 Designator 属性图元，`sch_PrimitiveAttribute.modify`，beta）。
   改完值用 `eda_pcb import_changes` 同步 PCB。
@@ -215,7 +218,7 @@ Header:     Authorization: Bearer <token>
 
 - **导入变更**：`import_changes` 自动建 Board（`dmt_Board.createBoard`，参数是原理图**实体** UUID 不是图页 UUID）、
   自动激活目标 PCB、回读位号 / 网表。器件必须有封装才能导入。
-- **板框坐标**：矩形 `(x, y)` 是**左上角**，Y 向上，下边是 `y - height`；从板框源数组读真实范围，不要硬编码边界。
+- **板框坐标**：矩形 `(x, y)` 是**左上角**，Y 向上，下边是 `y - height`；从板框源数组读真实范围，不要硬编码边界。板框有两种合法形态：板框层（11）的闭合 polyline，或板框层上的独立直线；只按 `getAll('', 11)` 过滤在浏览器版会漏，先 `getAll()` 再按 `getState_Layer() === 11` 过滤。
 - **覆铜**：`add_pour` 动态铜 / `add_fill` 静态铜，显式点集；`add_pour`、`move_components`、`delete_primitives`
   内部自动 `rebuildAllCopperRegions()`。手写 `eda_script` 做 move / delete 之后跑 DRC 前必须自己重建覆铜，
   否则上百项假违规（实测 140 项）。
@@ -247,9 +250,13 @@ Header:     Authorization: Bearer <token>
 **EDA 产出的文件统一 `eda_export`**：预设 `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist`
 按当前激活文档自动选接口；`save_file` 兜底任意返回文件的接口。桌面版传 `path` 直写（不覆盖，
 `overwrite: true` 先删），不传弹保存对话框；**浏览器版直接返回 base64**（超 256KB 走 blobs 文件），用你自己的文件系统写盘。
+浏览器版 `export_pdf` 会返回 `EXPORT_PDF_UNSUPPORTED_BROWSER`（PDF 接口阻塞并导致扩展掉线），改用 `eda_view render_page` 出图。
 Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 MCP。
 
 - BOM / 坐标文件是 **UTF-16 LE + TSV（带 BOM）**，按 UTF-8 / 逗号解析会乱码
+- `export_netlist` 的 `format` 是网表类型（Allegro / PADS / Protel2 / JLCEDA_PRO / EASYEDA_PRO / DISA），
+  作为 `getNetlistFile(fileName?, netlistType?)` 的第二个参数传给接口；`fileName` 单独传
+- `save_file` 的 `className` 大小写不敏感（`PCB_ManufactureData` = `pcb_ManufactureData`）
 - Gerber 默认一键 zip（mm、4:5、板内实际使用层 + 钻孔层）
 - 大结果（>256KB）返回 `{ __largeResult: true, path, bytes, preview }`，直接读该文件
 
@@ -262,7 +269,7 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 - 写线 / 改连接后 `eda_check get_netlist`；布局 / 走线后 `eda_check run_drc`；未布线 `eda_check get_unrouted`
 - 长操作前告诉用户；完成后 `eda_project save` 保存并确认导出文件存在
 - **下单（eda_order）是外部动作**：用户明确要求后才能调用；默认只返回 URL；
-  `open: true` 才打开页面（浏览器版返回 UNSUPPORTED_IN_BROWSER 并把 URL 放进 message）；
+  `open: true`（必须是真布尔值，传 `"yes"` / `"1"` 这类字符串返回 `INVALID_PARAM`）才打开页面（浏览器版返回 UNSUPPORTED_IN_BROWSER 并把 URL 放进 message）；
   旧版回退（`confirm: true`）只在 EDA 内打开下单弹窗，由用户在弹窗内完成——不要声称已下单成功
 
 ### 3.8 常用类（仅兜底用）
@@ -291,7 +298,7 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 | 位号文字移动 / 旋转 | `eda_schematic / eda_pcb set_designator` 的 `x / y / rotation` | 不要用 `move_components`（那是器件本体） |
 | 网表核对 | `eda_check get_netlist` | `eda_export export_netlist` 只落盘不比对 |
 | EDA 产出文件落盘 | `eda_export` | 不要 `eda_script` 手工转 base64（预设已内置） |
-| 系统库改属性 / 绑定 | 先 `copy_entry` 到工程库，再 `modify_entry` / `bind_*` | 不要直接 modify 系统库 |
+| 系统库改属性 / 绑定 | 桌面客户端：先 `copy_entry` 到工程库，再 `modify_entry` / `bind_*`；浏览器版：`create_device / create_footprint / create_symbol` + `get_source` / `update_source` | 不要直接 modify 系统库 |
 | 标准封装几何 | `create_footprint` + `wizard` 参数 | 不要手拼焊盘坐标数组 |
 | 结果未知 / 超时 | `eda_task` | 不要盲目重试写操作 |
 | 下单 | `eda_order` | 不要用 `eda_call` 调 place*Order |
@@ -304,7 +311,10 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 2. `eda_library create_device / create_footprint / create_symbol` 创建骨架（`libraryUuid: "project"` → 当前工程库；系统库直接拒绝）。
 3. 标准封装（Chip / SOP / QFN / BGA / SOT / DIP 等 15+ 型）传 `wizard` 参数（字段用 `eda_api` 查 `ILIB_FootprintWizard*Params`）。
    注意：向导会**先清空画布图元**再生成（只用于刚建的空骨架）；返回 `false` 表示「本次同步未完成」，要 render / getGeometry 回读确认。
+   生成成功后工具会先保存编辑页再关闭（关闭会丢弃未保存内容，未保存的封装连 `get_source` 都读不到），返回里的
+   `saved` 为 `true` 才算落库；`saved:false` 时需在 EDA 里打开该封装手动保存一次。
 4. 异形封装：`get_source` 读刚建条目的文档源码 → 按显式坐标改写 → `update_source` 写回（先读后改，不从零拼接）。
+   `get_source` 对没有持久化源码的封装会自动打开编辑页读取（带 warning），仍读不到才报 `SOURCE_READ_FAILED`。
 5. **验证闭环**：`getGeometry` 回读比对 → `render_entry` 拿渲染图目检 →（可选）`place_component` 到画布 + `eda_view take_screenshot` →
    提示用户确认后再批量使用。库几何没有 `eda_check` 级自动验证，用户确认是必要环节。
 

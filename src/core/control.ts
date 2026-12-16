@@ -253,7 +253,7 @@ export class BridgeControl {
 	/* ------------------------------ 文档索引 ------------------------------ */
 
 	private async uploadDocsIndex(index: { edaVersion: string; types: DocType[] }): Promise<void> {
-		await this.client.request('/v1/docs/snapshot', { method: 'PUT', body: { edaVersion: index.edaVersion, types: index.types }, timeout: 30000 });
+		await this.client.request('/v1/docs/get_snapshot', { method: 'PUT', body: { edaVersion: index.edaVersion, types: index.types }, timeout: 30000 });
 	}
 
 	async loadDocsInfo(): Promise<DocsInfo | null> {
@@ -262,7 +262,7 @@ export class BridgeControl {
 		let remote: { edaVersion: string; createdAt: number; types: number } | null = null;
 		if (this.state === 'connected' && this.client.token) {
 			try {
-				remote = (await this.client.request<{ snapshot: { edaVersion: string; createdAt: number; types: number } | null }>('/v1/docs/snapshot')).snapshot;
+				remote = (await this.client.request<{ get_snapshot: { edaVersion: string; createdAt: number; types: number } | null }>('/v1/docs/get_snapshot')).get_snapshot;
 			}
 			catch { /* ignore */ }
 		}

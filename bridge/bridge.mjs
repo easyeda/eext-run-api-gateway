@@ -778,7 +778,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_api',
-		description: 'Query the EDA API docs: `query` runs keyword search (answered from the bridge-side local index); without className returns the namespace overview; with className returns the class method list; with className + methodName returns the full signature. Semantic tools already probe versions internally — you only need this before using eda_call / eda_script.',
+		description: 'Query the EDA API docs: `query` runs keyword search (answered from the bridge-side local index); without className returns the namespace overview; with className returns the class method list; with className + methodName returns the full signature. `className` is the documented type name (LIB_Device, PCB_PrimitivePad); a runtime property name (lib_Device) is resolved case-insensitively when possible. Semantic tools already probe versions internally — you only need this before using eda_call / eda_script.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -794,12 +794,14 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_project',
-		description: 'Project-domain operations: get_status returns the current project / open documents / page list / Board association; list_projects lists projects across teams; create_project creates a project from scratch (name required; after creation it reads the document list and reuses the default Board / schematic / PCB / panel, only creating a Board when the project has no documents; withBoard false skips that fallback); open_project opens a project; open_page opens a page (returns tabId); save_document saves the active document; close_document closes it (waits for persist first).',
+		description: 'Project-domain operations: get_status returns the current project / open documents / page list / Board association (falls back to the active document and the project document tree when the browser edition returns null); list_projects lists projects across teams (limit default 200, capped at 200 per call — reading several hundred entries in one pass can drop the bridge connection; page with offset, the response carries offset / limit / hasMore; a failing team becomes a warning instead of aborting); create_project creates a project from scratch (name required; after creation it reads the document list and reuses the default Board / schematic / PCB / panel, only creating a Board when the project has no documents; withBoard false skips that fallback); open_project opens a project (a UUID is resolved directly without scanning every team); open_page opens a page by uuid or name (a duplicate page name is resolved by passing uuid; returns tabId); save_document saves the active document, or the document given by uuid (it is opened and activated first); close_document closes the active document, or the document given by uuid (the target tab is resolved via openDocument first).',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				action: actionEnum(['get_status', 'list_projects', 'create_project', 'open_project', 'open_page', 'save_document', 'close_document']),
 				scope: { type: 'string', enum: ['current', 'all'], description: 'list: defaults to the current team; all iterates every team' },
+				limit: { type: 'integer', minimum: 1, maximum: 200, description: 'list_projects: maximum projects to return per call, default 200 (capped at 200; page with offset)' },
+				offset: { type: 'integer', minimum: 0, description: 'list_projects: skip the first N projects (paging); the response carries offset / limit / hasMore' },
 				name: { type: 'string', description: 'create_project: project friendly name (spaces / Chinese allowed); open / open_page: project or page name' },
 				projectName: { type: 'string', description: 'create_project: project name (letters, digits, hyphen only; must be unique; generated from the friendly name when omitted)' },
 				description: { type: 'string', description: 'create_project: project description' },
@@ -815,7 +817,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_library',
-		description: 'Library operations: list_libraries lists usable libraries; search_devices searches devices (scope: system/personal/all-user/library/project; lcsc only under system); batch_search_devices searches several keywords in one call (v4.1.103+, grouped hits with total / offset paging); search_footprints / search_models3d search footprints and 3D models; bind_footprint / bind_model3d bind associations; copy_entry copies an entry into the project library or another writable library; create_device / create_footprint / create_symbol build a skeleton plus geometry (wizard params for standard packages; get_source + update_source for irregular ones); modify_entry edits attributes; render_entry returns a render image for visual check. Device results carry libraryUuid / uuid / name / description / supplierId / symbol / footprint / model3D; an empty search returns devices: []. System libraries are read-only — copy first. Placing devices onto the canvas is eda_schematic / eda_pcb place_component.',
+		description: 'Library operations: list_libraries lists usable libraries; search_devices searches devices (scope: system/personal/all-user/library/project; lcsc only under system); batch_search_devices searches several keywords in one call (v4.1.103+, grouped hits with total / offset paging); search_footprints / search_models3d search footprints and 3D models; bind_footprint / bind_model3d bind associations and verify the readback (they fail instead of reporting a false success); copy_entry copies an entry into the project library or another writable library (on the browser edition lib_*.copy blocks the renderer and drops the bridge connection, so it returns UNSUPPORTED_IN_BROWSER unless allowUnstable: true — use the desktop client, create_* + get_source / update_source, or place the system device directly, which needs no copy); create_device / create_footprint / create_symbol build a skeleton plus geometry (wizard params for standard packages; after a wizard generation the document is saved before its editor tab closes — `saved` reports whether that worked — because an unsaved footprint document has no readable source; get_source + update_source for irregular ones); modify_entry edits attributes with positional parameters per entry kind, maps device property keys to the structured ILIB_DeviceModifyProperty shape (free-form duplicates of Device keys used to be silently ignored) and verifies every submitted attribute by readback, failing with MODIFY_FAILED instead of reporting a false success; render_entry returns a render image for visual check (kind symbol / footprint / device — a device renders its associated symbol on the desktop client and its footprint in the browser); get_source reads the 3.0 (efoo) document source through lib_*.getDocumentSource without opening the editor (works in the browser edition too); when the class method returns nothing (a wizard-generated footprint that was never saved), it opens the entry editor tab, reads the source there, closes the tab and warns that the entry has no stored source; it verifies the DOCHEAD uuid and fails with SOURCE_MISMATCH instead of returning another entry, fallback openInEditor + sys_FileManager on older versions; update_source always reads the source back and compares it with what was submitted, whichever value the API returned (it reports false for an identical write and sometimes true for a write that was not applied): identical content returns ok with updated:false, unchanged:true and a warning (do not retry), a different stored source raises UPDATE_FAILED with verified:false instead of reporting a false success. The browser edition cannot render symbols (lib_Symbol.getRenderImage blocks the renderer and drops the bridge connection): symbol rendering returns UNSUPPORTED_IN_BROWSER — use a footprint render, eda_view take_screenshot, or the desktop client. Device results carry libraryUuid / uuid / name / description / supplierId / symbol / footprint / model3D; an empty search returns devices: []. System libraries are read-only — copy first. Placing devices onto the canvas is eda_schematic / eda_pcb place_component.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -842,11 +844,13 @@ const MCP_TOOLS = [
 				classification: { type: 'array', items: {} },
 				association: { type: 'object', description: 'create device: initial symbol / footprint association' },
 				property: { type: 'object', description: 'create device: designator / addIntoBom / addIntoPcb' },
-				description: { type: 'string' },
-				parameters: { type: 'object', description: 'modify: attribute key-values (keys per the structure returned by get)' },
+				description: { type: 'string', description: 'create / modify_entry: entry description (modify: use this top-level field; a Description key inside otherProperty is mapped here for devices)' },
+				otherProperty: { type: 'object', description: 'create / modify: attribute key-values. Device keys are designator / addIntoBom / addIntoPcb / net / manufacturer / manufacturerId / supplier / supplierId; Name / Description are mapped to name / description; any other key is stored under property.otherProperty (free-form). Footprint / symbol keys are free-form. modify_entry verifies every submitted key by readback and fails with MODIFY_FAILED when the stored value did not change' },
+				parameters: { type: 'object', description: 'modify: alias of otherProperty (attribute key-values)' },
 				uuid: { type: 'string', description: 'modify / render / get_source / update_source: entry UUID' },
 				wizard: { type: 'object', description: 'create_footprint / create_symbol: wizard params (TLIB_FootprintWizardParams, millimetres; fields via eda_api on ILIB_FootprintWizard*Params)' },
 				source: { type: 'string', description: 'update_source: the rewritten document source (read it back with get_source first; never author from scratch)' },
+				allowUnstable: { type: 'boolean', description: 'copy_entry: try lib_*.copy in the browser edition even though it can drop the bridge connection (desktop client is recommended)' },
 			},
 			required: ['action'],
 			additionalProperties: false,
@@ -885,7 +889,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_pcb',
-		description: 'PCB operations: get_snapshot (components with primitiveId + outlineIds); set_outline board outline (explicit coordinates; rect x/y is the TOP-LEFT corner, Y grows upward; replaceExisting clears every layer-11 outline and returns deletedIds); add_pour dynamic copper / add_fill static copper (explicit point list; move / delete rebuild copper automatically); get_stackup / set_layers stackup and layer count; place_component places a library device (footprint required); move_components moves components by designator; route_tracks explicit coordinates; start_auto_route automatic routing (default optimization 1; keeps existing routing; cancellable; returns trackCount / viaCount / unroutedCount and retries once when the engine produced no tracks); add_vias; set_designator moves / rotates the designator text (values stay synced from the schematic); delete_primitives; import_changes schematic→PCB (creates the Board, activates the PCB and warns about duplicate designators); commit_command_group commits a command group left open by a failed batch (otherwise it blocks every later write; write actions auto-commit a lingering group). All coordinates must be passed explicitly — no automatic layout.',
+		description: 'PCB operations: get_snapshot (components with primitiveId + outlineIds); set_outline board outline (explicit coordinates; rect x/y is the TOP-LEFT corner, Y grows upward; replaceExisting clears every layer-11 outline and returns deletedIds; an outline may be either a closed polyline or independent lines on layer 11 — both forms are found, deleted and read back; creation tries the polyline first and falls back to per-segment lines, reports createdAs / outlineIds and fails with OUTLINE_FAILED when no layer-11 primitive appears); add_pour dynamic copper / add_fill static copper (explicit point list; move / delete rebuild copper automatically); get_stackup / set_layers stackup and layer count; place_component places a library device (footprint required); move_components moves components by designator; route_tracks explicit coordinates (each segment is a PCB_PrimitiveLine; returns primitiveIds); start_auto_route automatic routing (default optimization 1; keeps existing routing; cancellable; returns trackCount / viaCount / unroutedCount and retries once when the engine produced no tracks); add_vias (holeDiameter / diameter per the API order; both must be positive, hole < diameter); set_designator moves / rotates the designator text (values stay synced from the schematic); delete_primitives (the owning class is resolved by enumerating primitives, the result is verified and notFound is reported — a missing ID never counts as deleted); import_changes schematic→PCB (creates the Board, activates the PCB, polls the component readback after the import — the browser edition refreshes asynchronously — and warns about duplicate designators); commit_command_group commits a command group left open by a failed batch (otherwise it blocks every later write; write actions auto-commit a lingering group). All coordinates must be passed explicitly — no automatic layout.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -907,7 +911,7 @@ const MCP_TOOLS = [
 				priority: { type: 'number', description: 'add_pour: priority within the layer, 0 first' },
 				preserveSilos: { type: 'boolean' },
 				count: { type: 'number', description: 'set_layers: even number 2–32' },
-				layers: { type: 'array', description: 'set_stackup: stackup definitions (alpha; unsupported on most versions)' },
+				layers: { type: 'array', description: 'set_stackup: stackup definitions (alpha; unsupported on most versions). Must be the full non-empty layer array from get_stackup with the edited entries (thickness / material live inside each entry); a bare thickness parameter is rejected with INVALID_PARAM, and an unchanged readback produces a warning' },
 				items: { type: 'array', description: 'move_components: [{ designator | primitiveId, x, y, rotation?, layer? }]; set_designator: [{ designator | primitiveId, x?, y?, rotation? }] (moves / rotates the designator TEXT; values stay synced from the schematic)' },
 				allowOutsideBoard: { type: 'boolean', description: 'move_components: allow placing outside the board outline (rejected by default)' },
 				tracks: { type: 'array', description: 'route_tracks: [{ net?, layer, points, width }]' },
@@ -933,13 +937,17 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_schematic',
-		description: 'Schematic operations: get_snapshot (includes pin geometry); place_component places a library device onto the page (Source add on v4.1.83+, canvas fallback); move_components moves components by explicit coordinates; add_wires draws wires (horizontal / vertical only; an endpoint connects only when it lands on a pin); add_net_label net labels (v4+); add_net_flag power / ground flags; set_page_size page size (A3 / A4); set_designator renames and moves / rotates the designator text (uniqueness validated for the whole batch); delete_primitives; import_changes PCB→schematic.',
+		description: 'Schematic operations: get_snapshot (includes pin geometry; power flags / ports without a designator go to otherPrimitives instead of being mixed into components); place_component places a library device onto the page (Source add on v4.1.83+, resolving projectId / schematicName / pageName and the device name automatically; falls back to canvas create when Source fails); move_components moves components by explicit coordinates; add_wires draws wires (horizontal / vertical only; uses sch_SourcePrimitiveWire.add with projectId / schematicName / pageName resolved from the active page, and detects the browser-edition canvas pseudo-success; the Source API does not snap — a wire whose endpoints miss the pin endpoints stays netless and is reported with a warning, it will not appear in get_netlist); add_net_label net labels (v4+; createNetLabel does not snap — the label names a net only when it lands on a wire or pin endpoint, so rapid successive labels may refresh late; always confirm with eda_check get_netlist and redraw any label that does not appear); add_net_flag power / ground flags; set_page_size page size (A3 / A4; pages created through createSchematicPage carry no title-block definition, so the call fails with PAGE_TITLE_BLOCK_NOT_READY after retrying — set the size in the editor or copy an existing page); set_designator renames and moves / rotates the designator text (uniqueness validated for the whole batch); delete_primitives; import_changes imports PCB changes into the schematic (PCB→schematic full re-import that can replace schematic-side wiring — use eda_pcb import_changes to push schematic edits to the PCB; the result reports netsBefore / netsAfter / wiresBefore / wiresAfter and warns when wiring was removed, and componentCount counts real components only).',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				action: actionEnum(['get_snapshot', 'place_component', 'move_components', 'add_wires', 'add_net_label', 'add_net_flag', 'set_page_size', 'set_designator', 'delete_primitives', 'import_changes']),
 				libraryUuid: { type: 'string', description: 'place_component: owner library UUID' },
 				deviceUuid: { type: 'string', description: 'place_component: device UUID from eda_library search' },
+				name: { type: 'string', description: 'place_component: device name override (the Source API places by libraryUuid + name and resolves it from the library when omitted)' },
+				rotation: { type: 'number', description: 'place_component: rotation in degrees' },
+				mirror: { type: 'boolean', description: 'place_component: mirror the symbol' },
+				subPartName: { type: 'string', description: 'place_component: sub-part name for multi-part symbols' },
 				includePins: { type: 'boolean', description: 'get_snapshot: read pin geometry, default true' },
 				items: { type: 'array', description: 'move_components: [{ designator | primitiveId, x, y, rotation?, mirror? }]; set_designator: [{ from | primitiveId, to?, x?, y?, rotation? }] — `to` renames, x / y / rotation moves / rotates the designator TEXT' },
 				wires: { type: 'array', description: 'add_wires: [{ net?, points }] with horizontal / vertical polylines' },
@@ -953,7 +961,9 @@ const MCP_TOOLS = [
 				designators: { type: 'array', items: { type: 'string' } },
 				primitiveIds: { type: 'array', items: { type: 'string' } },
 				pageUuid: { type: 'string' },
-				pageName: { type: 'string', description: 'import_changes: target page opened automatically when inactive' },
+				pageName: { type: 'string', description: 'import_changes: target page opened automatically when inactive; add_wires: Source page name override (defaults to the active page)' },
+				schematicName: { type: 'string', description: 'add_wires: Source schematic name override (defaults to the schematic owning the active page)' },
+				projectId: { type: 'string', description: 'add_wires: Source project UUID override (defaults to the current project)' },
 				force: { type: 'boolean', description: 'import_changes: default true; false shows the confirmation dialog (pendingConfirmation)' },
 			},
 			required: ['action'],
@@ -963,7 +973,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_check',
-		description: 'Post-write verification (read-only): get_netlist returns the netlist text (pair with expect and verify yourself); run_drc runs DRC (target: schematic / pcb; with strict, warnings also count as failures); get_unrouted lists PCB unconnected ratlines. ok:true + passed:false means "check failed", not a tool error.',
+		description: 'Post-write verification (read-only): get_netlist returns the netlist text (pair with expect and verify yourself; an empty netlist comes back with empty:true and a warning — header-only output such as "PROTEL NETLIST 2.0" counts as empty, meaning nothing is connected yet); run_drc runs DRC (target: schematic / pcb; with strict, warnings also count as failures; the PCB result is IPCB_DrcResult — passed requires state "passed" with totalCount 0, errorCount is totalCount, and failedItems > 0 makes incomplete true, which is never a pass; legacy / grouped results count every non-warning severity, including "failed" and unknown types, as an error); get_unrouted lists PCB unconnected ratlines (paged query, starts the ratline calculation only when it is inactive; re-run once if the count looks stale). ok:true + passed:false means "check failed", not a tool error; ok:true + incomplete:true means the DRC did not finish, so re-run it.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -981,16 +991,16 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_export',
-		description: 'Save EDA-produced files (absorbs the old eda_save_file): presets export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist (the PCB or schematic interface is picked from the active document) plus `save_file` as the generic escape hatch for any file-returning API. Desktop: with path writes directly (no overwrite; overwrite: true deletes first), without path opens the save dialog; browser edition returns base64. BOM / pick-and-place files are UTF-16 LE + TSV. Do not use this for content you generate yourself.',
+		description: 'Save EDA-produced files (absorbs the old eda_save_file): presets export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist (the PCB or schematic interface is picked from the active document) plus `save_file` as the generic escape hatch for any file-returning API. export_netlist passes format as the netlist type (Protel2 / PADS / Allegro / JLCEDA / EasyEDA / DISA) and the API appends the matching suffix; BOM / pick-and-place format must be csv (default) or xlsx (netlist types are rejected with INVALID_PARAM before the API call). save_file resolves class names case-insensitively (PCB_ManufactureData works as pcb_ManufactureData). Desktop: with path writes directly (no overwrite; overwrite: true deletes first — it must be a real boolean), without path opens the save dialog; browser edition returns base64. BOM / pick-and-place files are UTF-16 LE + TSV. Do not use this for content you generate yourself.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				action: actionEnum(['export_bom', 'export_gerber', 'export_pick_place', 'export_step', 'export_pdf', 'export_netlist', 'save_file']),
-				format: { type: 'string', description: 'export_bom / export_pick_place / export_netlist format' },
+				format: { type: 'string', description: 'export_bom / export_pick_place: fileType, csv (default) or xlsx only — any other value raises INVALID_PARAM (an invalid fileType blocks the browser-edition renderer and drops the connection). export_netlist: netlist type (Protel2 / PADS / Allegro / JLCEDA / EasyEDA / DISA), passed as the netlistType parameter' },
 				path: { type: 'string', description: 'Absolute target path (with file name); omit to open the save dialog; ignored on the browser edition which returns base64' },
-				fileName: { type: 'string' },
+				fileName: { type: 'string', description: 'export_netlist: base file name (the type suffix is appended); save_file: file name' },
 				overwrite: { type: 'boolean', description: 'Default false: existing file fails with SAVE_FAILED; true deletes first' },
-				className: { type: 'string', description: 'save_file: file-returning API class' },
+				className: { type: 'string', description: 'save_file: file-returning API class (case-insensitive)' },
 				method: { type: 'string', description: 'save_file: method name' },
 				args: { type: 'array', items: {} },
 				intent: { type: 'string', description: 'One-line purpose of this export (written to the log)' },
@@ -1008,7 +1018,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_view',
-		description: 'Visual verification: take_screenshot takes a 2D image; take_screenshot_3d opens the PCB 3D preview and captures it (v4.1.112+; keepPreview: false closes the preview page); render_page renders a schematic page (or an explicit region) to a png / svg file without touching the viewport (v4.1.83+; pass page to target a non-active page); zoom_to_all / zoom_to_region / zoom_to_selected adjust the viewport. The capture APIs are all beta; desktop writes via path, browser edition returns base64.',
+		description: 'Visual verification: take_screenshot takes a 2D image; take_screenshot_3d opens the PCB 3D preview and captures it (v4.1.112+; keepPreview: false closes the preview page); render_page renders a schematic page (or an explicit region) to a png / svg file (v4.1.83+; pass page to target a specific page — renderRegion and the auto-fit both read the active page, so the tool opens the target page first and retries once if the render still reports not active); zoom_to_all / zoom_to_region / zoom_to_selected adjust the viewport. The capture APIs are all beta; desktop writes via path, browser edition returns base64.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -1033,11 +1043,11 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_order',
-		description: 'Ordering entry (external action): order_pcb / order_smt / order_components / order_layout / order_shell3d. Defaults to returning only the order-page URL — never opens a page or submits an order; pass open: true to open it via sys_Window.open (the browser edition fails with UNSUPPORTED_IN_BROWSER and puts the URL in the message). Preconditions (DRC / BOM, explicit user request) are documented conventions enforced by your client-side write confirmations. layout has no schematic interface; the associated PCB is activated via the Board automatically.',
+		description: 'Ordering entry (external action): order_pcb / order_smt / order_components / order_layout. Defaults to returning only the order-page URL — never opens a page or submits an order; pass open: true (a real boolean; anything else such as "yes" raises INVALID_PARAM) to open it via sys_Window.open (the browser edition fails with UNSUPPORTED_IN_BROWSER and puts the URL in the message). Preconditions (DRC / BOM, explicit user request) are documented conventions enforced by your client-side write confirmations. layout has no schematic interface; the associated PCB is activated via the Board automatically.',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				action: actionEnum(['order_pcb', 'order_smt', 'order_components', 'order_layout', 'order_shell3d']),
+				action: actionEnum(['order_pcb', 'order_smt', 'order_components', 'order_layout']),
 				open: { type: 'boolean', description: 'Default false returns the URL only; true opens the order page' },
 				confirm: { type: 'boolean', description: 'Legacy fallback only: when the URL APIs are missing (< v4.1.115), allows place*Order to open the in-EDA order dialog (no URL returned)' },
 			},

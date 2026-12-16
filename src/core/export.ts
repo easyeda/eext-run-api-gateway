@@ -8,7 +8,7 @@
  * - 接口映射（§9.11，4.1.128 实测）：step = get3DFile；sch pdf = getExportDocumentFile。
  */
 import type { ToolCtx } from './tool-kit';
-import { blobToBase64, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, ToolError } from './tool-kit';
+import { blobToBase64, booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, ToolError } from './tool-kit';
 
 interface ExportMapping {
 	pcb: { path: string; method: string; args: (args: Record<string, any>) => any[] } | null;
@@ -37,10 +37,28 @@ const PRESETS: Record<string, ExportMapping> = {
 		sch: { path: 'sch_ManufactureData', method: 'getExportDocumentFile', args: () => [] },
 	},
 	netlist: {
-		pcb: { path: 'pcb_ManufactureData', method: 'getNetlistFile', args: args => [optionalArg(args, 'format', 'Protel2')] },
-		sch: { path: 'sch_ManufactureData', method: 'getNetlistFile', args: args => [optionalArg(args, 'format', 'Protel2')] },
+		// getNetlistFile(fileName?, netlistType?)：类型在第二个参数，接口按类型追加后缀
+		pcb: { path: 'pcb_ManufactureData', method: 'getNetlistFile', args: args => [String(optionalArg(args, 'fileName', 'netlist')), optionalArg(args, 'format', 'Protel2')] },
+		sch: { path: 'sch_ManufactureData', method: 'getNetlistFile', args: args => [String(optionalArg(args, 'fileName', 'netlist')), optionalArg(args, 'format', 'Protel2')] },
 	},
 };
+
+/** 类名大小写不敏感解析（EDA 运行时用 pcb_ManufactureData，Agent 常写 PCB_ManufactureData） */
+function resolveClassPath(eda: any, className: string): string {
+	if (!className || eda?.[className]) {
+		return className;
+	}
+	const lower = className.toLowerCase();
+	try {
+		const match = Object.keys(eda).find(key => key.toLowerCase() === lower);
+		if (match) {
+			return match;
+		}
+	}
+	catch { /* 代理对象可能不可枚举 */ }
+	const camel = className.charAt(0).toLowerCase() + className.slice(1);
+	return eda?.[camel] ? camel : className;
+}
 
 /** 统一落盘：桌面直写 / 弹对话框；浏览器返回 base64（>256KB 由执行器走 blobs） */
 async function saveRaw(ctx: ToolCtx, raw: any, fileName: string, path: string, overwrite: boolean): Promise<Record<string, any>> {
@@ -103,16 +121,35 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	const action = String(args.action || '');
 	if (action === 'save_file') {
 		// 通用兜底（原 eda_save_file）：任意返回文件的接口按 path 落盘
-		const className = String(args.className || '');
+		const className = resolveClassPath(ctx.eda, String(args.className || ''));
 		const method = String(args.method || '');
 		if (!className || !method) {
 			throw new ToolError('INVALID_PARAM', 'call requires className / method');
 		}
 		const raw = await callMethod(ctx.eda, className, method, Array.isArray(args.args) ? args.args : []);
-		const saved = await saveRaw(ctx, raw, String(optionalArg(args, 'fileName', `${method}-${Date.now()}.bin`)), String(optionalArg(args, 'path', '')), optionalArg(args, 'overwrite', false));
+		const saved = await saveRaw(ctx, raw, String(optionalArg(args, 'fileName', `${method}-${Date.now()}.bin`)), String(optionalArg(args, 'path', '')), booleanArg(args, 'overwrite', false));
 		return ok(action, { ...saved, className, method });
 	}
 	const kind = action.replace(/^export_/, '');
+	// 参数类型先校验：BOM / 坐标的 fileType 只接受 csv / xlsx，网表类型（JLCEDA 等）只属于 export_netlist。
+	// 4.1.128 浏览器版实测：给 getBomFile 传非法 fileType 会阻塞渲染器并拖断扩展连接（不是普通报错）
+	if (kind === 'bom' || kind === 'pick_place') {
+		const raw = String(optionalArg(args, 'format', 'csv')).trim();
+		const format = raw.toLowerCase();
+		if (format !== 'csv' && format !== 'xlsx') {
+			throw new ToolError('INVALID_PARAM', `export_${kind} format must be "csv" (default) or "xlsx" — that is the fileType parameter of getBomFile / getPickAndPlaceFile. ${JSON.stringify(raw)} is a netlist type and only applies to export_netlist; an invalid fileType blocks the browser-edition renderer and drops the connection`);
+		}
+		args.format = format;
+	}
+	if (kind === 'netlist') {
+		const allowed = ['Allegro', 'PADS', 'Protel2', 'JLCEDA', 'EasyEDA', 'DISA'];
+		const raw = String(optionalArg(args, 'format', 'Protel2')).trim();
+		const match = allowed.find(item => item.toLowerCase() === raw.toLowerCase());
+		if (!match) {
+			throw new ToolError('INVALID_PARAM', `export_netlist format must be one of ${allowed.join(' / ')} (ESYS_NetlistType); got ${JSON.stringify(raw)}`);
+		}
+		args.format = match;
+	}
 	const preset = PRESETS[kind];
 	if (!preset) {
 		throw new ToolError('UNKNOWN_ACTION', `eda_export does not support action ${action} (export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist / save_file)`);
@@ -130,8 +167,17 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		}
 		throw new ToolError('DOC_NOT_ACTIVE', `exporting ${kind} requires an open, active schematic / PCB (gerber / pick_place / step are PCB-only)`);
 	}
+	let isClient = false;
+	try {
+		isClient = !!ctx.eda.sys_Environment?.isClient?.();
+	}
+	catch { /* 探测失败按浏览器版处理 */ }
+	if (kind === 'pdf' && !isClient) {
+		// 4.1.128 实测：浏览器版 PDF 导出会阻塞制造数据接口，扩展随即掉线（TASK_UNKNOWN），任务必丢
+		throw new ToolError('EXPORT_PDF_UNSUPPORTED_BROWSER', 'PDF export is not usable in the browser edition: the manufacturing-data PDF API blocks and the extension drops its bridge connection (the task is lost). Use eda_view render_page (png / svg) or take_screenshot for page images, or export the PDF from the desktop client');
+	}
 	const raw = await callMethod(ctx.eda, mapping.path, mapping.method, mapping.args(args));
-	const saved = await saveRaw(ctx, raw, exportFileName(kind, args), String(optionalArg(args, 'path', '')), optionalArg(args, 'overwrite', false));
+	const saved = await saveRaw(ctx, raw, exportFileName(kind, args), String(optionalArg(args, 'path', '')), booleanArg(args, 'overwrite', false));
 	const warnings: string[] = [];
 	if (kind === 'bom' || kind === 'pick_place') {
 		warnings.push('BOM / pick-and-place files are UTF-16 LE + TSV (with BOM); parsing as UTF-8 / comma-separated produces garbage');

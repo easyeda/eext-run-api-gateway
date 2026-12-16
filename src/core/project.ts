@@ -22,6 +22,28 @@ function isOnlineMode(eda: any): boolean {
 	}
 }
 
+/**
+ * 工程属性缓存：浏览器版逐条 getProjectInfo 很慢，offset 翻页每次都要从头扫。
+ * 短 TTL 缓存让同一会话里的第二页直接复用刚读过的条目，避免深分页反复扫全表拖垮心跳。
+ */
+const projectInfoCache = new Map<string, { at: number; info: any }>();
+const PROJECT_CACHE_TTL = 120000;
+
+async function cachedProjectInfo(eda: any, uuid: string): Promise<any> {
+	const hit = projectInfoCache.get(uuid);
+	if (hit && Date.now() - hit.at < PROJECT_CACHE_TTL) {
+		return hit.info;
+	}
+	const info = await eda.dmt_Project.getProjectInfo(uuid);
+	if (info) {
+		if (projectInfoCache.size > 2000) {
+			projectInfoCache.clear();
+		}
+		projectInfoCache.set(uuid, { at: Date.now(), info });
+	}
+	return info;
+}
+
 /** 按名称 / UUID 在团队里找工程；找不到返回 null */
 async function findProject(ctx: ToolCtx, nameOrUuid: string): Promise<any> {
 	const { eda } = ctx;
@@ -31,7 +53,7 @@ async function findProject(ctx: ToolCtx, nameOrUuid: string): Promise<any> {
 		try {
 			const uuids = await eda.dmt_Project.getAllProjectsUuid(team.uuid);
 			for (const uuid of Array.isArray(uuids) ? uuids : []) {
-				const info = await eda.dmt_Project.getProjectInfo(uuid);
+				const info = await cachedProjectInfo(eda, uuid);
 				if (info && (info.uuid === wanted || info.name === wanted || info.friendlyName === wanted)) {
 					return { info: { ...info, team: team.name || team.uuid }, teamUuid: team.uuid };
 				}
@@ -60,12 +82,57 @@ async function listPages(eda: any): Promise<Array<{ type: string; name: string; 
 	return pages;
 }
 
+/** uuid → 可编辑文档（图页 / PCB）：图页或 PCB uuid 直接命中，原理图 uuid 取第一张图页 */
+async function resolveDocumentTarget(eda: any, uuid: string): Promise<{ uuid: string; type: 'sch' | 'pcb' } | null> {
+	const wanted = String(uuid);
+	const direct = (await listPages(eda)).find(page => page.uuid === wanted);
+	if (direct) {
+		return { uuid: direct.uuid, type: direct.type === 'pcb' ? 'pcb' : 'sch' };
+	}
+	const schematics = await safeList(() => eda.dmt_Schematic?.getAllSchematicsInfo?.());
+	const schematic = schematics.find((item: any) => String(item?.uuid ?? '') === wanted);
+	const pageUuid = Array.isArray(schematic?.page) ? schematic.page[0]?.uuid : null;
+	if (pageUuid) {
+		return { uuid: String(pageUuid), type: 'sch' };
+	}
+	return null;
+}
+
 interface ProjectDocuments {
 	boards: any[];
 	schematics: any[];
 	pcbs: any[];
 	panels: any[];
 	pages: any[];
+}
+
+/** 板子条目 → 扁平摘要；IDMT_BoardItem 的关联是嵌套的 schematic / pcb（introspection 返回 null 时不报错） */
+function mapBoard(info: any): Record<string, any> | null {
+	if (!info || typeof info !== 'object') {
+		return null;
+	}
+	const schematic = info.schematic && typeof info.schematic === 'object' ? info.schematic : null;
+	const pcb = info.pcb && typeof info.pcb === 'object' ? info.pcb : null;
+	const pages = Array.isArray(schematic?.page) ? schematic.page : [];
+	return {
+		name: info.name ?? info.boardName ?? null,
+		schematicUuid: schematic?.uuid ?? info.schematicUuid ?? null,
+		pcbUuid: pcb?.uuid ?? info.pcbUuid ?? null,
+		pageUuid: pages[0]?.uuid ?? null,
+		parentProjectUuid: info.parentProjectUuid ?? null,
+	};
+}
+
+/** 当前活动文档属于哪块板（getCurrentBoardInfo 返回 null 时反推） */
+function boardOwningDocument(board: any, doc: any): boolean {
+	const uuid = String(doc?.uuid ?? '');
+	if (!uuid) {
+		return false;
+	}
+	if (String(board?.schematic?.uuid ?? '') === uuid || String(board?.pcb?.uuid ?? '') === uuid) {
+		return true;
+	}
+	return Array.isArray(board?.schematic?.page) && board.schematic.page.some((page: any) => String(page?.uuid ?? '') === uuid);
 }
 
 async function safeList(read: () => any): Promise<any[]> {
@@ -166,12 +233,30 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const doc = await currentDocument(eda);
 			const warnings: string[] = [];
 			let project: any = null;
+			let projectInfo: any = null;
 			if (doc) {
 				try {
-					const info = await eda.dmt_Project.getCurrentProjectInfo();
-					project = info ? { uuid: info.uuid, name: info.name, friendlyName: info.friendlyName, team: info.teamName || info.team || null } : null;
+					projectInfo = await eda.dmt_Project.getCurrentProjectInfo();
 				}
 				catch { /* 主页 / 空白页没有工程 */ }
+				// 浏览器版 dmt_Project.getCurrentProjectInfo 可能返回 null：用活动文档的 parentProjectUuid 回读
+				if (!projectInfo && doc.parentProjectUuid) {
+					try {
+						projectInfo = await eda.dmt_Project.getProjectInfo(String(doc.parentProjectUuid));
+					}
+					catch { /* ignore */ }
+				}
+				if (projectInfo) {
+					project = {
+						uuid: projectInfo.uuid ?? null,
+						name: projectInfo.name ?? null,
+						friendlyName: projectInfo.friendlyName ?? null,
+						team: projectInfo.teamName || projectInfo.team || projectInfo.teamUuid || null,
+					};
+				}
+				else {
+					warnings.push('the current project info is not readable yet (the browser edition can lag behind the document tree); retry get_status shortly');
+				}
 			}
 			const documents: any[] = [];
 			if (doc) {
@@ -182,34 +267,85 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			let board: any = null;
 			try {
-				const info = await eda.dmt_Board?.getCurrentBoardInfo?.();
-				board = info ? { name: info.name || info.boardName || null, schematicUuid: info.schematicUuid ?? null, pcbUuid: info.pcbUuid ?? null, raw: info } : null;
+				board = mapBoard(await eda.dmt_Board?.getCurrentBoardInfo?.());
 			}
 			catch { /* ignore */ }
+			if (!board && doc) {
+				// getCurrentBoardInfo 返回 null：从工程文档列表里找承载该文档的板子
+				const projectDocuments = await readProjectDocuments(eda);
+				const owning = projectDocuments.boards.find(item => boardOwningDocument(item, doc))
+					?? (projectDocuments.boards.length === 1 ? projectDocuments.boards[0] : null);
+				board = mapBoard(owning);
+				if (!board) {
+					warnings.push('the current board could not be resolved; open the schematic page / PCB and retry get_status');
+				}
+			}
 			return ok(action, { project, documents, pages: await listPages(eda), board }, warnings);
 		}
 		case 'list_projects': {
 			const scope = String(args.scope || 'current');
+			const warnings: string[] = [];
+			const requested = Math.max(1, Number(optionalArg(args, 'limit', 200)) || 200);
+			// 浏览器版逐个 getProjectInfo 很慢：一次读几百个工程会拖垮心跳 / 任务回传（实测 400 掉线），
+			// 单次上限 200，更多用 offset 分页
+			const limit = Math.min(200, requested);
+			const offset = Math.max(0, Number(optionalArg(args, 'offset', 0)) || 0);
+			if (requested > limit) {
+				warnings.push(`limit was capped at ${limit} projects per call (reading several hundred entries in one pass can drop the bridge connection); page through the rest with offset`);
+			}
 			const teams = await callMethod(eda, 'dmt_Team', 'getAllTeamsInfo');
-			const projects: any[] = [];
+			// 只按 uuid 列表定位本页窗口，再读本页工程的属性：
+			// 逐条读 offset 之前的工程（449 个要 60–90 秒）会长时间占住渲染器，桥接判定运行时离线并丢掉任务
+			const teamLists: Array<{ name: string; uuids: string[] }> = [];
 			for (const team of Array.isArray(teams) ? teams : []) {
-				if (scope !== 'all' && projects.length > 0) {
-					break;
-				}
 				try {
-					const uuids = await eda.dmt_Project.getAllProjectsUuid(team.uuid);
-					for (const uuid of Array.isArray(uuids) ? uuids : []) {
-						const info = await eda.dmt_Project.getProjectInfo(uuid);
-						if (info) {
-							projects.push({ uuid: info.uuid, name: info.name, friendlyName: info.friendlyName, team: team.name || team.uuid });
-						}
+					const uuids = await eda.dmt_Project.getAllProjectsUuid(team.uuid) || [];
+					if (Array.isArray(uuids) && uuids.length > 0) {
+						teamLists.push({ name: team.name || team.uuid, uuids: uuids.map((uuid: any) => String(uuid)) });
 					}
 				}
 				catch (error) {
-					return ok(action, { projects }, [`failed to list projects for team ${team.name || team.uuid}: ${String((error as any)?.message || error)}`]);
+					// 单个团队读取失败不再中断整个列表
+					warnings.push(`failed to list projects for team ${team.name || team.uuid}: ${String((error as any)?.message || error)}`);
 				}
 			}
-			return ok(action, { projects });
+			// scope=current 只看第一个有工程的团队；scope=all 跨团队连续分页
+			const usable = scope === 'all' ? teamLists : teamLists.slice(0, 1);
+			const entries: Array<{ uuid: string; team: string }> = [];
+			for (const list of usable) {
+				for (const uuid of list.uuids) {
+					entries.push({ uuid, team: list.name });
+				}
+			}
+			const page = entries.slice(offset, offset + limit);
+			const projects: any[] = [];
+			// 时间预算远低于桥接的离线判定（约 30s）：超时就带 nextOffset 提前返回，绝不把连接拖断
+			const startedAt = Date.now();
+			const budgetMs = 15000;
+			let truncated = false;
+			for (const item of page) {
+				if (Date.now() - startedAt > budgetMs) {
+					truncated = true;
+					break;
+				}
+				if (projects.length > 0 && projects.length % 10 === 0) {
+					await sleep(ctx.host, 20);
+				}
+				try {
+					const info = await cachedProjectInfo(eda, item.uuid);
+					projects.push({ uuid: info?.uuid ?? item.uuid, name: info?.name ?? null, friendlyName: info?.friendlyName ?? null, team: item.team });
+				}
+				catch (error) {
+					warnings.push(`could not read project ${item.uuid}: ${String((error as any)?.message || error)}`);
+				}
+			}
+			// offset 按「位置」推进：读失败的条目也占一个位置，避免翻页错位 / 重复
+			const consumed = offset + (truncated ? projects.length : page.length);
+			const hasMore = consumed < entries.length;
+			if (truncated) {
+				warnings.push(`stopped after ${budgetMs}ms with ${projects.length} of ${page.length} projects read (each getProjectInfo blocks the browser renderer; a long batch drops the bridge connection); call again with offset ${consumed}`);
+			}
+			return ok(action, { projects, total: entries.length, offset, limit, hasMore, ...(hasMore ? { nextOffset: consumed } : {}) }, warnings);
 		}
 		case 'create_project': {
 			if (!has(eda, 'dmt_Project', 'createProject')) {
@@ -389,7 +525,20 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (!nameOrUuid) {
 				throw new ToolError('INVALID_PARAM', 'open_project requires a project name or uuid');
 			}
-			const found = await findProject(ctx, nameOrUuid);
+			let found: any = null;
+			// uuid 快路径：直接 getProjectInfo，避免遍历所有团队（浏览器版扫描团队容易拖断连接）
+			if (/^[\da-f]{16,32}$/i.test(nameOrUuid)) {
+				try {
+					const info = await eda.dmt_Project.getProjectInfo(nameOrUuid);
+					if (info) {
+						found = { info: { ...info, team: info.teamName || info.team || info.teamUuid || null }, teamUuid: info.teamUuid };
+					}
+				}
+				catch { /* 回退全量查找 */ }
+			}
+			if (!found) {
+				found = await findProject(ctx, nameOrUuid);
+			}
 			if (!found) {
 				const candidates = await handle({ ...ctx, args: { ...args, action: 'list', scope: 'all' } }).catch(() => ({ projects: [] }));
 				throw new ToolError('PROJECT_NOT_FOUND', `project "${nameOrUuid}" not found; available: ${JSON.stringify((candidates as any).projects?.slice(0, 20)?.map((p: any) => p.name) || [])}`);
@@ -418,11 +567,15 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			return ok(action, { opened: true, project: { uuid: found.info.uuid, name: found.info.name, team: found.info.team } });
 		}
 		case 'open_page': {
+			// uuid 优先：多页同名工程里按名字会 AMBIGUOUS_PAGE，schema 明确支持 uuid
+			const requestedUuid = args.uuid ? String(args.uuid) : '';
 			const pageName = String(optionalArg(args, 'page', args.name || ''));
 			const pages = await listPages(eda);
-			const matched = pageName ? pages.filter(page => page.name === pageName || page.uuid === pageName) : pages;
+			const matched = requestedUuid
+				? pages.filter(page => String(page.uuid ?? '').toLowerCase() === requestedUuid.toLowerCase())
+				: pageName ? pages.filter(page => page.name === pageName || page.uuid === pageName) : pages;
 			if (matched.length === 0) {
-				throw new ToolError('PAGE_NOT_FOUND', `page "${pageName || '(unspecified)'}" not found; available pages: ${JSON.stringify(pages.map(page => `${page.type}:${page.name}`))}`);
+				throw new ToolError('PAGE_NOT_FOUND', `${requestedUuid ? `page uuid "${requestedUuid}"` : `page "${pageName || '(unspecified)'}"`} not found; available pages: ${JSON.stringify(pages.map(page => `${page.type}:${page.name}:${page.uuid}`))}`);
 			}
 			if (matched.length > 1) {
 				throw new ToolError('AMBIGUOUS_PAGE', `duplicate page names; specify by uuid: ${JSON.stringify(matched)}`);
@@ -440,17 +593,33 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			return ok(action, { ...page, tabId, ready: true });
 		}
 		case 'save_document': {
+			const requested = args.uuid ? String(args.uuid) : null;
+			if (requested) {
+				const target = await resolveDocumentTarget(eda, requested);
+				if (!target) {
+					throw new ToolError('DOCUMENT_NOT_FOUND', `document ${requested} not found in the current project; list pages with eda_project get_status`);
+				}
+				// 保存作用于激活文档：先打开并激活目标文档，再按类型保存
+				const tabId = await openDocumentByUuid(ctx, target.uuid);
+				if (target.type === 'pcb') {
+					await callMethod(eda, 'pcb_Document', 'save');
+				}
+				else {
+					await callMethod(eda, 'sch_Document', 'save');
+				}
+				return ok(action, { saved: true, target: target.type === 'pcb' ? 'pcb' : 'schematic', uuid: target.uuid, requested, tabId, activated: true });
+			}
 			const doc = await currentDocument(eda);
 			const docType = doc ? Number(doc.documentType) : Number.NaN;
 			if (docType === DOC_TYPE_SCHEMATIC_PAGE) {
 				await callMethod(eda, 'sch_Document', 'save');
-				return ok(action, { saved: true, target: 'schematic' });
+				return ok(action, { saved: true, target: 'schematic', uuid: doc?.uuid ?? null });
 			}
 			if (docType === DOC_TYPE_PCB) {
 				await callMethod(eda, 'pcb_Document', 'save');
-				return ok(action, { saved: true, target: 'pcb' });
+				return ok(action, { saved: true, target: 'pcb', uuid: doc?.uuid ?? null });
 			}
-			throw new ToolError('DOC_NOT_ACTIVE', 'no active schematic / PCB document; open the document to save with eda_project open_page first');
+			throw new ToolError('DOC_NOT_ACTIVE', 'no active schematic / PCB document; pass uuid to save a specific document, or open it with eda_project open_page first');
 		}
 		case 'close_document': {
 			const warnings: string[] = [];
@@ -470,13 +639,38 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			else {
 				warnings.push('this EDA lacks waitForPersistReady (v4.1.106+); skipping the persist wait');
 			}
+			const requested = args.uuid ? String(args.uuid) : null;
+			if (requested) {
+				// 指定 uuid：解析成图页 / PCB，打开拿到 tabId 再关闭（关闭作用于标签页，不是激活文档）
+				const target = await resolveDocumentTarget(eda, requested);
+				const uuid = target?.uuid ?? requested;
+				let tabId: any = null;
+				try {
+					tabId = await callMethod(eda, 'dmt_EditorControl', 'openDocument', [uuid]);
+				}
+				catch (error) {
+					warnings.push(`could not open ${uuid} to resolve its tabId: ${String((error as any)?.message || error)}`);
+				}
+				if (tabId) {
+					if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
+						try {
+							await eda.dmt_EditorControl.waitForDocumentReady(tabId);
+						}
+						catch { /* 关闭动作本身不再等待 */ }
+					}
+					await callMethod(eda, 'dmt_EditorControl', 'closeDocument', [tabId]);
+					return ok(action, { closed: true, tabId, uuid, requested }, warnings);
+				}
+				warnings.push(`could not resolve a tabId for ${uuid}; nothing was closed`);
+				return ok(action, { closed: false, uuid, requested }, warnings);
+			}
 			const doc = await currentDocument(eda);
 			const tabId = doc?.tabId ?? null;
 			if (tabId) {
 				await callMethod(eda, 'dmt_EditorControl', 'closeDocument', [tabId]);
-				return ok(action, { closed: true, tabId }, warnings);
+				return ok(action, { closed: true, tabId, uuid: doc?.uuid ?? null }, warnings);
 			}
-			warnings.push('could not resolve a tabId from the active document; only the persist wait ran — use the tabId returned by open_page to close tabs');
+			warnings.push('could not resolve a tabId from the active document; only the persist wait ran — pass uuid, or use the tabId returned by open_page to close tabs');
 			return ok(action, { closed: false, persistedOnly: true }, warnings);
 		}
 		default:

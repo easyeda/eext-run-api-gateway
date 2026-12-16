@@ -1,30 +1,29 @@
 /**
- * eda_order（§4.14）：PCB / SMT / 元件 / Layout / 3D 外壳下单。默认只返回 URL，不自动打开、不自动提交。
+ * eda_order（§4.14）：PCB / SMT / 元件 / Layout 下单。默认只返回 URL，不自动打开、不自动提交。
  *
- * - URL 接口 v4.1.115+（4.1.128 实测五个 URL 全在，beta）；
+ * - URL 接口 v4.1.115+（4.1.128 实测四个 URL 全在，beta）；
  *   原理图元件 / SMT 直接用 sch_ManufactureData 的 URL 接口（实测存在）。
  * - v4.1.115 之前没有 URL 接口：confirm: true 时走 place*Order（EDA 内弹窗，由用户完成，不打开网页），
  *   默认返回 UNSUPPORTED_IN_VERSION。
  * - layout 无原理图接口：当前是原理图时经 Board 关联找到 PCB 并激活（§3.5 例外）。
  * - 私有化部署：下单 URL 指向公有云，返回 warning 不静默。
+ * - 3D 外壳下单已移除（不在本工具范围）。
  */
 import type { ToolCtx } from './tool-kit';
 import { openDocumentByUuid } from './project';
-import { callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, requireDocType, ToolError } from './tool-kit';
+import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, requireDocType, ToolError } from './tool-kit';
 
 const URL_MAP: Record<string, { pcb: string; sch?: string }> = {
 	pcb: { pcb: 'getPcbOrderUrl' },
 	smt: { pcb: 'getSmtComponentsOrderUrl', sch: 'getSmtComponentsOrderUrl' },
 	components: { pcb: 'getComponentsOrderUrl', sch: 'getComponentsOrderUrl' },
 	layout: { pcb: 'getLayoutOrderUrl' },
-	shell3d: { pcb: 'get3DShellOrderUrl' },
 };
 
 const PLACE_MAP: Record<string, { pcb: string; sch?: string }> = {
 	pcb: { pcb: 'placePcbOrder' },
 	smt: { pcb: 'placeSmtComponentsOrder', sch: 'placeSmtComponentsOrder' },
 	components: { pcb: 'placeComponentsOrder', sch: 'placeComponentsOrder' },
-	shell3d: { pcb: 'place3DShellOrder' },
 };
 
 async function privateEdition(ctx: ToolCtx): Promise<boolean> {
@@ -42,7 +41,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	const orderType = action.replace(/^order_/, '');
 	const mapping = URL_MAP[orderType];
 	if (!mapping) {
-		throw new ToolError('UNKNOWN_ACTION', `eda_order does not support action ${action} (order_pcb / order_smt / order_components / order_layout / order_shell3d)`);
+		throw new ToolError('UNKNOWN_ACTION', `eda_order does not support action ${action} (order_pcb / order_smt / order_components / order_layout)`);
 	}
 	const warnings: string[] = [];
 	// 下单是外部动作：第 1–3 条前置是文档约定（AGENT-SKILL / SERVER_INSTRUCTIONS），工具侧只保证不自动打开
@@ -112,7 +111,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		if (!placeMethod || !has(eda, path, placeMethod)) {
 			throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.${method} (v4.1.115+); no ${placeMethod || 'place*Order'} fallback either — order from the EDA menu or upgrade`);
 		}
-		if (!optionalArg(args, 'confirm', false)) {
+		if (!booleanArg(args, 'confirm', false)) {
 			throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks the order URL APIs (v4.1.115+); the legacy ${placeMethod} only opens the in-EDA order dialog (no web page, no URL). To let the user finish in the dialog, pass confirm: true`);
 		}
 		await callMethod(eda, path, placeMethod, [false, true]);
@@ -129,7 +128,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		return ok(action, { eligible: false, url: null, opened: false }, ['the order check failed or conditions unmet (e.g. no BOM / DRC not passing); run eda_check and eda_export first', ...warnings]);
 	}
 	let opened = false;
-	if (optionalArg(args, 'open', false)) {
+	if (booleanArg(args, 'open', false)) {
 		if (!has(eda, 'sys_Window', 'open')) {
 			// 浏览器版 / 旧版没有 sys_Window.open：按约定报错，URL 放进 message 让用户自行打开
 			throw new ToolError('UNSUPPORTED_IN_BROWSER', `no sys_Window.open in this environment; the order page cannot be opened automatically. Order URL — open it yourself: ${url}`);

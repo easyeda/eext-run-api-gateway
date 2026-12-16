@@ -43,6 +43,24 @@ export function optionalArg<T>(args: Record<string, any>, key: string, fallback:
 	return value === undefined || value === null ? fallback : (value as T);
 }
 
+/**
+ * 布尔参数严格校验：只接受 true / false（以及字符串 "true" / "false"）。
+ * 下单打开网页这类外部动作不能按 JS 真值判断——"yes" / "1" / "no" 都会误触发或误忽略。
+ */
+export function booleanArg(args: Record<string, any>, key: string, fallback: boolean): boolean {
+	const value = args[key];
+	if (value === undefined || value === null || value === '') {
+		return fallback;
+	}
+	if (typeof value === 'boolean') {
+		return value;
+	}
+	if (typeof value === 'string' && /^(?:true|false)$/i.test(value.trim())) {
+		return value.trim().toLowerCase() === 'true';
+	}
+	throw new ToolError('INVALID_PARAM', `${key} must be a boolean (true / false); got ${JSON.stringify(value)}`);
+}
+
 /** 运行时探测：类 / 方法是否存在（§9 矩阵的「运行时探测优先于版本号判断」） */
 export function has(eda: any, objPath: string, method?: string): boolean {
 	try {

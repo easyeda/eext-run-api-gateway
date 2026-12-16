@@ -34,6 +34,31 @@ export interface ExecutorDeps {
 
 export { ToolError };
 
+/** 统一错误文案：EDA 接口常抛普通对象，直接 String(error) 会得到 "[object Object]" */
+function describeError(error: any): string {
+	if (error === undefined || error === null) {
+		return 'unknown error';
+	}
+	if (typeof error === 'string') {
+		return error;
+	}
+	if (typeof error === 'object') {
+		const text = error.message ?? error.msg ?? error.error?.message ?? error.code;
+		if (text !== undefined && text !== null && String(text)) {
+			return String(text);
+		}
+		try {
+			const json = JSON.stringify(error);
+			if (json && json !== '{}') {
+				return json;
+			}
+		}
+		catch { /* 循环引用按 String 兜底 */ }
+		return String(error);
+	}
+	return String(error);
+}
+
 /**
  * eda_script 报错信息：补上脚本内的行号。
  * AsyncFunction 生成的函数体从第 3 行开始，堆栈里的 <anonymous>:N:C 减 2 才是用户脚本的行号。
@@ -231,7 +256,7 @@ export class EdaExecutor {
 				this.activity(task, 'ok');
 			}
 			catch (error) {
-				const message = String((error as any)?.message || error);
+				const message = describeError(error);
 				const code = String((error as any)?.code || 'TOOL_ERROR');
 				this.activity(task, 'error', message);
 				await finish('error', { error: { code, message } });
@@ -239,8 +264,8 @@ export class EdaExecutor {
 		}
 		catch (error) {
 			// 执行器自身出错（网络、桥接服务不可达等）：尽力回报，不重试
-			this.deps.host.log('warn', `任务 ${task.id} 处理失败`, String((error as any)?.message || error));
-			await finish('error', { error: { code: 'EXECUTOR_ERROR', message: String((error as any)?.message || error) } });
+			this.deps.host.log('warn', `任务 ${task.id} 处理失败`, describeError(error));
+			await finish('error', { error: { code: 'EXECUTOR_ERROR', message: describeError(error) } });
 		}
 	}
 

@@ -6,21 +6,52 @@
  */
 import type { ToolCtx } from './tool-kit';
 import { openDocumentByUuid, handle as projectHandle } from './project';
-import { callMethod, currentDocument, DOC_TYPE_PCB, findDesignatorAttribute, finiteNumber, has, normalizePoints, ok, optionalArg, poll, polygonSource, requireArg, requireDocType, sleep, ToolError, withCommandGroup } from './tool-kit';
+import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, findDesignatorAttribute, finiteNumber, has, normalizePoints, ok, optionalArg, poll, polygonSource, requireArg, requireDocType, sleep, ToolError, withCommandGroup } from './tool-kit';
 
 async function requirePcb(ctx: ToolCtx): Promise<any> {
 	return await requireDocType(ctx.eda, DOC_TYPE_PCB, 'PCB');
 }
 
+/**
+ * 板框图元（layer 11）：板框有两种画法——闭合折线（polyline）和板框层上的独立线条（line），
+ * 两种都要识别。浏览器版 getAll('', 11) 会错误地返回空数组，必须取全量后按 getState_Layer 过滤。
+ */
+async function outlineItems(eda: any): Promise<Array<{ id: string; kind: 'polyline' | 'line'; item: any }>> {
+	const items: Array<{ id: string; kind: 'polyline' | 'line'; item: any }> = [];
+	const collect = async (path: string, kind: 'polyline' | 'line') => {
+		if (!has(eda, path, 'getAll')) {
+			return;
+		}
+		let list: any[] = [];
+		try {
+			list = await eda[path].getAll();
+		}
+		catch {
+			return;
+		}
+		for (const item of Array.isArray(list) ? list : []) {
+			let layer = Number.NaN;
+			try {
+				layer = Number(typeof item?.getState_Layer === 'function' ? item.getState_Layer() : item?.layer);
+			}
+			catch { /* 单个图元读不到层号时跳过 */ }
+			if (layer !== 11) {
+				continue;
+			}
+			const id = pickId(item);
+			if (id) {
+				items.push({ id, kind, item });
+			}
+		}
+	};
+	await collect('pcb_PrimitivePolyline', 'polyline');
+	await collect('pcb_PrimitiveLine', 'line');
+	return items;
+}
+
 /** 板框图元 ID（layer 11）：get_snapshot 暴露，delete_primitives / set_outline 可据此核对 */
 async function outlineIds(eda: any): Promise<string[]> {
-	try {
-		const outlines = await eda.pcb_PrimitivePolyline.getAll('', 11);
-		return (Array.isArray(outlines) ? outlines : []).map(pickId).filter(Boolean);
-	}
-	catch {
-		return [];
-	}
+	return (await outlineItems(eda)).map(item => item.id);
 }
 
 /** 某类图元数量；API 不可用时返回 null（不把“数不出来”当成 0） */
@@ -55,24 +86,30 @@ async function rebuildCopper(eda: any, warnings: string[]): Promise<boolean> {
 
 /** 板框点集：返回已激活 PCB 的板框源数组（空数组 = 没有板框） */
 async function outlineSources(eda: any): Promise<any[]> {
-	try {
-		const outlines = await eda.pcb_PrimitivePolyline.getAll('', 11);
-		const sources: any[] = [];
-		for (const outline of Array.isArray(outlines) ? outlines : []) {
-			try {
-				const polygon = typeof outline.getState_Polygon === 'function' ? await outline.getState_Polygon() : outline.polygon;
+	const sources: any[] = [];
+	for (const { kind, item } of await outlineItems(eda)) {
+		try {
+			if (kind === 'polyline') {
+				const polygon = typeof item.getState_Polygon === 'function' ? await item.getState_Polygon() : item.polygon;
 				const source = polygon?.getSource ? polygon.getSource() : polygon?.source ?? polygon;
 				if (Array.isArray(source)) {
 					sources.push(source);
 				}
 			}
-			catch { /* 单个板框读取失败不影响其它 */ }
+			else {
+				// 独立线条：用起止点拼成同构的点集，供 outlineBounds 统一解析
+				const startX = Number(typeof item.getState_StartX === 'function' ? item.getState_StartX() : item.startX);
+				const startY = Number(typeof item.getState_StartY === 'function' ? item.getState_StartY() : item.startY);
+				const endX = Number(typeof item.getState_EndX === 'function' ? item.getState_EndX() : item.endX);
+				const endY = Number(typeof item.getState_EndY === 'function' ? item.getState_EndY() : item.endY);
+				if ([startX, startY, endX, endY].every(Number.isFinite)) {
+					sources.push([startX, startY, 'L', endX, endY]);
+				}
+			}
 		}
-		return sources;
+		catch { /* 单个板框读取失败不影响其它 */ }
 	}
-	catch {
-		return [];
-	}
+	return sources;
 }
 
 /** 板框 BBox（数值点集 [x0,y0,'L',…] / ['R',x,y,w,h,…] 混合格式的宽松解析） */
@@ -83,6 +120,20 @@ function outlineBounds(sources: any[]): { minX: number; minY: number; maxX: numb
 	let maxX = Number.NEGATIVE_INFINITY;
 	let maxY = Number.NEGATIVE_INFINITY;
 	for (const source of sources) {
+		// 矩形板框：['R', x, y, width, height, …]，x/y 是左上角，Y 向上，下边是 y - height
+		if (Array.isArray(source) && source[0] === 'R' && source.length >= 5) {
+			const x = Number(source[1]);
+			const y = Number(source[2]);
+			const width = Number(source[3]);
+			const height = Number(source[4]);
+			if ([x, y, width, height].every(Number.isFinite)) {
+				minX = Math.min(minX, x, x + width);
+				maxX = Math.max(maxX, x, x + width);
+				minY = Math.min(minY, y - height, y);
+				maxY = Math.max(maxY, y - height, y);
+			}
+			continue;
+		}
 		const nums = numbers(source);
 		for (let i = 0; i + 1 < nums.length; i += 2) {
 			minX = Math.min(minX, nums[i]);
@@ -166,6 +217,42 @@ async function resolveByDesignators(eda: any, designators: string[]): Promise<st
 	return ids;
 }
 
+const DELETABLE_PATHS = [
+	'pcb_PrimitiveComponent',
+	'pcb_PrimitiveLine',
+	'pcb_PrimitiveVia',
+	'pcb_PrimitivePolyline',
+	'pcb_PrimitivePour',
+	'pcb_PrimitiveFill',
+] as const;
+
+/**
+ * primitiveId → 所属图元类。delete 接口对不属于自己的 id 往往不报错（以前的盲试会假成功），
+ * 所以先枚举各类 getAll() 建立索引，再据此删除。
+ */
+async function primitiveOwners(eda: any): Promise<Array<{ id: string; path: string }>> {
+	const owners: Array<{ id: string; path: string }> = [];
+	for (const path of DELETABLE_PATHS) {
+		if (!has(eda, path, 'getAll')) {
+			continue;
+		}
+		let list: any[] = [];
+		try {
+			list = await (eda as any)[path].getAll();
+		}
+		catch {
+			continue;
+		}
+		for (const item of Array.isArray(list) ? list : []) {
+			const id = pickId(item);
+			if (id) {
+				owners.push({ id, path });
+			}
+		}
+	}
+	return owners;
+}
+
 export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	const { eda, args, host } = ctx;
 	const action = String(args.action || '');
@@ -191,8 +278,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		case 'set_outline': {
 			await requirePcb(ctx);
 			const lineWidth = optionalArg(args, 'lineWidth', 10);
-			const replaceExisting = optionalArg(args, 'replaceExisting', false);
+			const replaceExisting = booleanArg(args, 'replaceExisting', false);
 			let source: any[];
+			let points: Array<[number, number]>;
 			if (args.shape === 'rect') {
 				const rect = args.rect || {};
 				const width = finiteNumber(rect.width, 'rect.width');
@@ -205,28 +293,67 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				const y = finiteNumber(rect.y, 'rect.y');
 				const corner = finiteNumber(optionalArg(rect, 'cornerRadius', 0), 'rect.cornerRadius');
 				source = ['R', x, y, width, height, 0, corner];
+				points = [[x, y], [x + width, y], [x + width, y - height], [x, y - height]];
 			}
 			else {
-				const points = normalizePoints(args.points, 'points', 3);
+				points = normalizePoints(args.points, 'points', 3);
 				source = polygonSource(points);
 			}
-			const existing = await eda.pcb_PrimitivePolyline.getAll('', 11);
-			const existingIds: string[] = (Array.isArray(existing) ? existing : []).map(pickId).filter(Boolean);
+			const existing = await outlineItems(eda);
+			const existingIds = existing.map(item => item.id);
 			if (existingIds.length > 0 && !replaceExisting) {
-				throw new ToolError('OUTLINE_EXISTS', 'a board outline already exists; pass replaceExisting: true to delete it and recreate');
+				throw new ToolError('OUTLINE_EXISTS', 'a board outline already exists (polyline or independent line on layer 11); pass replaceExisting: true to delete it and recreate');
 			}
 			const polygon = await callMethod(eda, 'pcb_MathPolygon', 'createPolygon', [source]);
 			let partial = false;
+			let createdAs: 'polyline' | 'lines' = 'polyline';
 			const warnings: string[] = [];
+			const removeExisting = async () => {
+				for (const item of existing) {
+					if (item.kind === 'polyline') {
+						await eda.pcb_PrimitivePolyline.delete(item.id);
+					}
+					else {
+						await eda.pcb_PrimitiveLine.delete(item.id);
+					}
+				}
+			};
 			const createNew = async () => {
-				await callMethod(eda, 'pcb_PrimitivePolyline', 'create', ['', 11, polygon, lineWidth, false]);
+				const beforeIds = await outlineIds(eda);
+				try {
+					await callMethod(eda, 'pcb_PrimitivePolyline', 'create', ['', 11, polygon, lineWidth, false]);
+					// 浏览器版可能返回伪对象：按 layer-11 图元是否新增判定，未新增时改走独立线条
+					await sleep(host, 200);
+					const afterIds = await outlineIds(eda);
+					if (!afterIds.some(id => !beforeIds.includes(id))) {
+						throw new Error('polyline creation added no layer-11 primitive on readback (pseudo object)');
+					}
+					createdAs = 'polyline';
+				}
+				catch (error) {
+					// 部分运行时（浏览器版）折线源 API 不完整：退化为板框层独立线条逐段绘制，
+					// 两种画法都是合法板框（rect 的圆角在降级时按直角处理）。
+					if (!has(eda, 'pcb_PrimitiveLine', 'create')) {
+						throw error;
+					}
+					warnings.push(`polyline creation failed (${String((error as any)?.message || error)}); fell back to independent lines on layer 11`);
+					const closed = points.length > 2 && points[0][0] === points[points.length - 1][0] && points[0][1] === points[points.length - 1][1];
+					const ring: Array<[number, number]> = closed ? points : [...points, points[0]];
+					for (let i = 1; i < ring.length; i++) {
+						const [x1, y1] = ring[i - 1];
+						const [x2, y2] = ring[i];
+						if (x1 === x2 && y1 === y2) {
+							continue;
+						}
+						await callMethod(eda, 'pcb_PrimitiveLine', 'create', ['', 11, x1, y1, x2, y2, lineWidth, false]);
+					}
+					createdAs = 'lines';
+				}
 			};
 			if (existingIds.length > 0) {
 				try {
 					await withCommandGroup(eda, async () => {
-						for (const id of existingIds) {
-							await eda.pcb_PrimitivePolyline.delete(id);
-						}
+						await removeExisting();
 						await createNew();
 					});
 				}
@@ -235,9 +362,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					partial = true;
 					warnings.push(`error while replacing the old outline (v3.2 has no commandGroup; an intermediate state may remain): ${String((error as any)?.message || error)}`);
 					try {
-						for (const id of existingIds) {
-							await eda.pcb_PrimitivePolyline.delete(id).catch(() => undefined);
-						}
+						await removeExisting();
 						await createNew();
 					}
 					catch (retryError) {
@@ -252,6 +377,16 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				catch (error) {
 					throw new ToolError('OUTLINE_FAILED', `outline creation failed: ${String((error as any)?.message || error)} (verify the signature with eda_api({ className: 'PCB_PrimitivePolyline', methodName: 'create' }))`);
 				}
+			}
+			// 回读校验：不在板上留下假成功（make sure a layer-11 primitive now exists）
+			await sleep(host, 300);
+			const afterIds = await outlineIds(eda);
+			const newIds = afterIds.filter(id => !existingIds.includes(id));
+			if (afterIds.length === 0 || (existingIds.length > 0 && newIds.length === 0)) {
+				throw new ToolError('OUTLINE_FAILED', `outline creation reported success but no board-outline primitive (layer 11) was found on readback (created via ${createdAs}); the runtime may lack a working PCB polygon API — create the outline in the EDA UI`);
+			}
+			if (existingIds.some(id => afterIds.includes(id))) {
+				warnings.push('some replaced board-outline primitives are still present after deletion; delete them with eda_pcb delete_primitives (by primitiveId)');
 			}
 			// 板框外器件提示（不自动移动）
 			const bounds = outlineBounds(await outlineSources(eda));
@@ -282,7 +417,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					warnings.push(`${outside.length} component(s) sit outside the board outline: ${outside.slice(0, 20).join(', ')}${outside.length > 20 ? ' …' : ''} (not moved automatically — use eda_pcb move_components)`);
 				}
 			}
-			return ok(action, { created: true, replaced: existingIds.length > 0, deletedIds: existingIds, partial, polygonSource: source }, warnings);
+			return ok(action, { created: true, createdAs, replaced: existingIds.length > 0, deletedIds: existingIds, outlineIds: afterIds, partial, polygonSource: source }, warnings);
 		}
 		case 'add_pour':
 		case 'add_fill': {
@@ -347,10 +482,20 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version exposes no public physical stackup setter (overwriteCurrentPhysicalStackingConfiguration is alpha and hidden on most builds); modifyLayer only changes name / type / color, not thickness or material');
 			}
 			const layers = Array.isArray(args.layers) ? args.layers : [];
+			if (layers.length === 0) {
+				throw new ToolError('INVALID_PARAM', 'set_stackup requires a non-empty layers array (each physical-layer entry carries name / type / thickness / material per eda_api); a bare thickness / boardThickness parameter cannot be applied — read get_stackup first, change the matching entries, then submit the whole array');
+			}
 			const backup = has(eda, 'pcb_Layer', 'getStackup') ? await eda.pcb_Layer.getStackup().catch(() => null) : null;
 			await eda.pcb_Layer.overwriteCurrentPhysicalStackingConfiguration(layers);
 			const verify = has(eda, 'pcb_Layer', 'getStackup') ? await eda.pcb_Layer.getStackup().catch(() => null) : null;
-			return ok(action, { applied: layers.length, verify, backup });
+			const warnings: string[] = [];
+			if (verify && backup && JSON.stringify(verify) === JSON.stringify(backup)) {
+				warnings.push('the stackup read back identical to the previous one — the write may not have been applied; inspect it with get_stackup before trusting it');
+			}
+			if (!verify) {
+				warnings.push('could not read the stackup back to verify the write');
+			}
+			return ok(action, { applied: layers.length, verify, backup }, warnings);
 		}
 		case 'move_components': {
 			await requirePcb(ctx);
@@ -429,9 +574,22 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					const points = normalizePoints(track.points, 'track.points', 2);
 					const layer = finiteNumber(requireArg(track, 'layer', 'route_tracks'), 'layer');
 					const width = finiteNumber(track.width ?? 10, 'track.width');
-					const polygon = await callMethod(eda, 'pcb_MathPolygon', 'createPolygon', [polygonSource(points)]);
-					const result = await callMethod(eda, 'pcb_PrimitiveLine', 'create', [optionalArg(track, 'net', ''), layer, polygon, width]);
-					created.push({ primitiveId: result?.primitiveId ?? result ?? null, net: track.net ?? null, layer, segments: points.length - 1 });
+					const net = String(optionalArg(track, 'net', ''));
+					const primitiveIds: string[] = [];
+					// pcb_PrimitiveLine.create(net, layer, startX, startY, endX, endY, width, lock)：逐段创建
+					for (let i = 1; i < points.length; i++) {
+						const [x1, y1] = points[i - 1];
+						const [x2, y2] = points[i];
+						if (x1 === x2 && y1 === y2) {
+							continue;
+						}
+						const line = await callMethod(eda, 'pcb_PrimitiveLine', 'create', [net, layer, x1, y1, x2, y2, width, false]);
+						const id = String(line?.getState_PrimitiveId?.() ?? line?.primitiveId ?? line ?? '');
+						if (id) {
+							primitiveIds.push(id);
+						}
+					}
+					created.push({ primitiveIds, primitiveId: primitiveIds[0] ?? null, net: net || null, layer, segments: primitiveIds.length });
 				}
 			};
 			const group = await withCommandGroup(eda, apply).catch(async (error) => {
@@ -449,7 +607,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'pcb_Document.startAutoRouting / getAutoJobStatus not found via runtime probe (⚠️ in the version table — verify on the real client); on v3.2 route manually or upgrade');
 			}
 			const warnings: string[] = [];
-			if (optionalArg(args, 'clearFirst', false)) {
+			if (booleanArg(args, 'clearFirst', false)) {
 				if (!has(eda, 'pcb_Document', 'clearRouting')) {
 					warnings.push('this version lacks clearRouting; clearFirst ignored');
 				}
@@ -567,8 +725,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					}
 					const x = finiteNumber(via.x, 'via.x');
 					const y = finiteNumber(via.y, 'via.y');
-					const result = await callMethod(eda, 'pcb_PrimitiveVia', 'create', [optionalArg(via, 'net', ''), x, y, diameter, hole]);
-					created.push({ primitiveId: result?.primitiveId ?? result ?? null, x, y });
+					// pcb_PrimitiveVia.create(net, x, y, holeDiameter, diameter, …)：孔径在前、外径在后
+					const result = await callMethod(eda, 'pcb_PrimitiveVia', 'create', [optionalArg(via, 'net', ''), x, y, hole, diameter]);
+					const id = String(result?.getState_PrimitiveId?.() ?? result?.primitiveId ?? result ?? '');
+					created.push({ primitiveId: id || null, x, y, holeDiameter: hole, diameter });
 				}
 			};
 			const group = await withCommandGroup(eda, apply).catch(async (error) => {
@@ -641,44 +801,55 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			const warnings: string[] = [];
 			const deleted: string[] = [];
+			const notFound: string[] = [];
 			const componentIds = await resolveByDesignators(eda, designators);
+			const requested = [...new Set([...componentIds, ...primitiveIds])];
 			const apply = async () => {
-				for (const id of componentIds) {
-					await eda.pcb_PrimitiveComponent.delete(id);
-					deleted.push(id);
+				const owners = await primitiveOwners(eda);
+				const ownerByIndex = new Map<string, string>();
+				for (const owner of owners) {
+					if (!ownerByIndex.has(owner.id)) {
+						ownerByIndex.set(owner.id, owner.path);
+					}
 				}
-				for (const id of primitiveIds) {
-					// 逐类尝试：走线 → 过孔 → 折线 → 器件
-					const classes = ['pcb_PrimitiveLine', 'pcb_PrimitiveVia', 'pcb_PrimitivePolyline', 'pcb_PrimitiveComponent'];
-					let removed = false;
-					let lastError: any = null;
-					for (const path of classes) {
-						if (!has(eda, path, 'delete')) {
-							continue;
-						}
-						try {
-							await (eda as any)[path].delete(id);
-							deleted.push(id);
-							removed = true;
-							break;
-						}
-						catch (error) {
-							lastError = error;
-						}
+				for (const id of requested) {
+					const ownerPath = ownerByIndex.get(id);
+					if (!ownerPath) {
+						notFound.push(id);
+						continue;
 					}
-					if (!removed) {
-						warnings.push(`failed to delete primitive ${id}: ${String(lastError?.message || lastError)}`);
+					if (!has(eda, ownerPath, 'delete')) {
+						warnings.push(`cannot delete primitive ${id}: this version lacks ${ownerPath}.delete`);
+						continue;
 					}
+					await (eda as any)[ownerPath].delete(id);
+				}
+				// 回读校验：delete 不报错不代表真的删掉了（部分接口对未知 id 静默通过）
+				const remaining = new Set((await primitiveOwners(eda)).map(owner => owner.id));
+				for (const id of requested) {
+					if (notFound.includes(id)) {
+						continue;
+					}
+					if (remaining.has(id)) {
+						warnings.push(`primitive ${id} is still present after delete; it may be locked or owned by another document state`);
+					}
+					else {
+						deleted.push(id);
+					}
+				}
+				if (notFound.length > 0) {
+					warnings.push(`primitive id(s) not found on the PCB: ${notFound.slice(0, 20).join(', ')}${notFound.length > 20 ? ' …' : ''} (read current ids with eda_pcb get_snapshot)`);
 				}
 			};
 			const group = await withCommandGroup(eda, apply).catch(async (error) => {
 				warnings.push(`commandGroup failed, falling back to sequential execution:${String((error as any)?.message || error)}`);
 				deleted.length = 0;
+				notFound.length = 0;
 				await apply();
 				return { grouped: false, rolledBack: false, recoveredGroup: undefined };
 			});
 			const copperRebuilt = await rebuildCopper(eda, warnings);
-			return ok(action, { deleted, grouped: group.grouped, recoveredGroup: group.recoveredGroup ?? null, copperRebuilt }, warnings);
+			return ok(action, { deleted, notFound, grouped: group.grouped, recoveredGroup: group.recoveredGroup ?? null, copperRebuilt }, warnings);
 		}
 		case 'import_changes': {
 			const warnings: string[] = [];
@@ -689,7 +860,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				if (!target) {
 					throw new ToolError('DOC_NOT_ACTIVE', 'no active PCB; pass pcbUuid / pcbName (opened automatically) or open it with eda_project open_page first');
 				}
-				const pages = await projectHandle({ ...ctx, args: { action: 'status' } });
+				const pages = await projectHandle({ ...ctx, args: { action: 'get_status' } });
 				const allPages: any[] = (pages as any).pages || [];
 				const matched = allPages.filter(page => page.type === 'pcb' && (page.uuid === target || page.name === target));
 				if (matched.length === 0) {
@@ -723,8 +894,15 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (!force) {
 				return ok(action, { applied: false, pendingConfirmation: true, raw: imported, note: 'the import confirmation dialog appeared; do not treat it as applied — have the user confirm in EDA, or use force: true' }, warnings);
 			}
-			// 回读核对：位号集合 + 网表
-			const components = await resolveComponents(eda);
+			// 回读核对：位号集合 + 网表；importChanges 之后画布可能异步刷新，先轮询再判定
+			let components = await resolveComponents(eda);
+			for (let attempt = 0; attempt < 8 && components.length === 0; attempt++) {
+				await sleep(host, 300);
+				components = await resolveComponents(eda);
+			}
+			if (components.length === 0) {
+				warnings.push('component readback is still empty right after importChanges; the PCB may still be refreshing — confirm with eda_pcb get_snapshot (and its netlist) before importing again, a second import duplicates parts');
+			}
 			const designators = components.map(pickDesignator).filter(Boolean);
 			const duplicateDesignators = [...new Set(designators.filter((designator, index) => designators.indexOf(designator) !== index))];
 			if (duplicateDesignators.length > 0) {

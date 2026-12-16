@@ -5,15 +5,105 @@
  * 新建器件不在本工具（eda_library place）。
  */
 import type { ToolCtx } from './tool-kit';
-import { callMethod, currentDocument, DOC_TYPE_SCHEMATIC_PAGE, findDesignatorAttribute, finiteNumber, has, normalizePoints, ok, optionalArg, requireArg, requireDocType, ToolError } from './tool-kit';
+import { callMethod, currentDocument, DOC_TYPE_SCHEMATIC_PAGE, findDesignatorAttribute, finiteNumber, has, normalizePoints, ok, optionalArg, requireArg, requireDocType, sleep, ToolError } from './tool-kit';
 
 async function requireSch(ctx: ToolCtx): Promise<any> {
 	return await requireDocType(ctx.eda, DOC_TYPE_SCHEMATIC_PAGE, 'schematic page');
 }
 
+/** 异常 → 可读文本（EDA 会抛对象 / 字符串） */
+function errorText(error: any): string {
+	if (error === undefined || error === null) {
+		return 'unknown error';
+	}
+	if (typeof error === 'string') {
+		return error;
+	}
+	return String(error?.message ?? error?.msg ?? error?.code ?? JSON.stringify(error));
+}
+
+/**
+ * Source 接口的三段定位（projectId / schematicName / pageName）：源数据接口没有「当前图页」隐式上下文。
+ * 优先用入参覆盖，其次按活动图页反查所属原理图。
+ */
+async function resolveSourceContext(ctx: ToolCtx, args: any): Promise<{ projectId: string; schematicName: string; pageName: string }> {
+	const { eda } = ctx;
+	const doc = await currentDocument(eda);
+	const pageUuid = String(args.pageUuid || doc?.uuid || '');
+	if (!pageUuid) {
+		throw new ToolError('DOC_NOT_ACTIVE', 'no active schematic page; open the target page with eda_project open_page, or pass pageUuid / schematicName / pageName');
+	}
+	let projectId = args.projectId ? String(args.projectId) : String(doc?.parentProjectUuid ?? '');
+	if (!projectId) {
+		try {
+			const info = await eda.dmt_Project.getCurrentProjectInfo();
+			projectId = String(info?.uuid ?? '');
+		}
+		catch { /* 下面统一报错 */ }
+	}
+	const pages = await (async () => {
+		try {
+			const list = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+			return Array.isArray(list) ? list : [];
+		}
+		catch {
+			return [];
+		}
+	})();
+	let page = pages.find((item: any) => String(item?.uuid ?? '') === pageUuid) ?? null;
+	if (!page && has(eda, 'dmt_Schematic', 'getSchematicPageInfo')) {
+		try {
+			page = await eda.dmt_Schematic.getSchematicPageInfo(pageUuid);
+		}
+		catch { /* 下面统一报错 */ }
+	}
+	let schematicName = args.schematicName ? String(args.schematicName) : '';
+	const pageName = args.pageName ? String(args.pageName) : String(page?.name ?? '');
+	if (!schematicName && page?.parentSchematicUuid && has(eda, 'dmt_Schematic', 'getSchematicInfo')) {
+		try {
+			const info = await eda.dmt_Schematic.getSchematicInfo(page.parentSchematicUuid);
+			schematicName = String(info?.name ?? '');
+		}
+		catch { /* 下面统一报错 */ }
+	}
+	if (!projectId || !schematicName || !pageName) {
+		throw new ToolError('SOURCE_CONTEXT_UNAVAILABLE', `could not resolve projectId / schematicName / pageName for page ${pageUuid}; pass them explicitly (projectId, schematicName, pageName all required by the Source API)`);
+	}
+	return { projectId, schematicName, pageName };
+}
+
 async function components(eda: any): Promise<any[]> {
 	const list = await eda.sch_PrimitiveComponent.getAll();
 	return Array.isArray(list) ? list : [];
+}
+
+/** 真实器件：带位号。电源标志 / 端口在浏览器版也会出现在 getAll() 里，但 designator 为空 */
+function realComponents(list: any[]): any[] {
+	return list.filter(item => !!pickField(item, 'designator', 'Designator'));
+}
+
+/** Protel2 网表的网络数（每个网络是一个以 "(" 单独成行的块）；读取失败返回 -1 */
+async function countNets(eda: any): Promise<number> {
+	try {
+		const text = await eda.sch_Netlist.getNetlist('Protel2');
+		if (typeof text !== 'string') {
+			return -1;
+		}
+		return text.split(/\r?\n/).filter(line => line.trim() === '(').length;
+	}
+	catch {
+		return -1;
+	}
+}
+
+async function countWires(eda: any): Promise<number> {
+	try {
+		const ids = await eda.sch_PrimitiveWire.getAllPrimitiveId();
+		return Array.isArray(ids) ? ids.length : -1;
+	}
+	catch {
+		return -1;
+	}
 }
 
 function pickField(item: any, ...names: string[]): string {
@@ -70,8 +160,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const all = await components(eda);
 			const warnings: string[] = [];
 			const items: any[] = [];
+			// 电源标志 / 端口没有位号，不能当器件返回（否则消费方会当成缺位号器件）
+			const others = all.filter(component => !pickField(component, 'designator', 'Designator'));
+			const parts = realComponents(all);
 			// 引脚逐器件读取（§4.9：一次只读一个器件，避免大结果）
-			for (const component of all.slice(0, 200)) {
+			for (const component of parts.slice(0, 200)) {
 				const entry: Record<string, any> = {
 					primitiveId: pickId(component),
 					designator: pickField(component, 'designator', 'Designator') || null,
@@ -105,10 +198,18 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				wireCount = Array.isArray(wireIds) ? wireIds.length : 0;
 			}
 			catch { /* ignore */ }
-			if (all.length > 200) {
-				warnings.push(`more than 200 components; returning the first 200 of ${all.length}`);
+			if (parts.length > 200) {
+				warnings.push(`more than 200 components; returning the first 200 of ${parts.length}`);
 			}
-			return ok(action, { components: items, wireCount }, warnings);
+			if (others.length > 0) {
+				warnings.push(`${others.length} non-component primitives (power flags / ports, no designator) are excluded from components and listed under otherPrimitives`);
+			}
+			return ok(action, {
+				components: items,
+				otherPrimitives: others.slice(0, 200).map((item: any) => ({ primitiveId: pickId(item) || null })),
+				otherCount: others.length,
+				wireCount,
+			}, warnings);
 		}
 		case 'move_components': {
 			await requireSch(ctx);
@@ -139,6 +240,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('INVALID_PARAM', 'add_wires requires a wires array');
 			}
 			const created: any[] = [];
+			const warnings: string[] = [];
+			// Source 通道（v4.1.83+）写工程源数据，不依赖画布；浏览器版画布 create 只返回伪对象
+			const useSource = has(eda, 'sch_SourcePrimitiveWire', 'add');
+			const sourceContext = useSource ? await resolveSourceContext(ctx, args) : null;
 			for (const wire of wires) {
 				const points = normalizePoints(wire.points, 'wire.points', 2);
 				// 原理图导线只能水平 / 垂直（§4.9）
@@ -148,10 +253,54 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					}
 				}
 				const net = optionalArg(wire, 'net', '');
+				if (useSource && sourceContext) {
+					const result = await eda.sch_SourcePrimitiveWire.add({
+						projectId: sourceContext.projectId,
+						schematicName: sourceContext.schematicName,
+						pageName: sourceContext.pageName,
+						line: points,
+						...(net ? { net } : {}),
+					});
+					if (result && result.ok === false) {
+						throw new ToolError('WIRE_FAILED', `Source wire add failed: ${result.error?.code ?? ''} ${result.error?.message ?? ''}`.trim());
+					}
+					const resultNet = String(result?.value?.net ?? '');
+					created.push({ primitiveId: result?.value?.primitiveId ?? result?.primitiveId ?? null, net: resultNet || null, via: 'source' });
+					// Source 写入不吸附：端点没落在引脚端点上时 net 为空，网表也不会变化 —— 必须明确告知
+					if (!resultNet) {
+						warnings.push(`wire #${created.length} did not join a net (Source API does not snap): both endpoints must exactly match pin endpoints — read pin coordinates with eda_schematic get_snapshot (includePins: true) and retry; an unconnected wire will not appear in eda_check get_netlist`);
+					}
+					continue;
+				}
+				if (!has(eda, 'sch_PrimitiveWire', 'create')) {
+					throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version has neither sch_SourcePrimitiveWire.add (v4.1.83+) nor sch_PrimitiveWire.create; cannot draw wires');
+				}
+				// 画布降级：create 在浏览器版返回伪对象，按导线数量回读判定是否真的写入
+				const before = await (async () => {
+					try {
+						const ids = await eda.sch_PrimitiveWire.getAllPrimitiveId();
+						return Array.isArray(ids) ? ids.length : 0;
+					}
+					catch {
+						return -1;
+					}
+				})();
 				const result = await callMethod(eda, 'sch_PrimitiveWire', 'create', [points, net]);
-				created.push({ primitiveId: result?.primitiveId ?? result ?? null, net: net || null });
+				const after = await (async () => {
+					try {
+						const ids = await eda.sch_PrimitiveWire.getAllPrimitiveId();
+						return Array.isArray(ids) ? ids.length : 0;
+					}
+					catch {
+						return -1;
+					}
+				})();
+				if (before >= 0 && after >= 0 && after <= before) {
+					throw new ToolError('WIRE_FAILED', 'sch_PrimitiveWire.create returned without adding any wire (the browser edition canvas API returns a pseudo object); use the desktop client or upgrade to a version with sch_SourcePrimitiveWire.add (v4.1.83+)');
+				}
+				created.push({ primitiveId: result?.primitiveId ?? result ?? null, net: net || null, via: 'canvas' });
 			}
-			return ok(action, { created }, ['written wires are not verified connections: endpoints must land on pins; verify per-pin with eda_check({ action: "get_netlist" })']);
+			return ok(action, { created, via: useSource ? 'source' : 'canvas' }, [...warnings, 'written wires are not verified connections: endpoints must land on pins; verify per-pin with eda_check({ action: "get_netlist" })']);
 		}
 		case 'add_net_label': {
 			await requireSch(ctx);
@@ -162,7 +311,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const y = finiteNumber(requireArg(args, 'y', action), 'y');
 			const net = requireArg(args, 'net', action);
 			const result = await eda.sch_PrimitiveAttribute.createNetLabel(x, y, net);
-			return ok(action, { created: true, primitiveId: result?.primitiveId ?? result ?? null, net });
+			// Source 放置不吸附：标签只有落在导线 / 引脚端点上才会并入网络，连续快速创建时还可能滞后刷新
+			await sleep(ctx.host, 150);
+			return ok(action, { created: true, primitiveId: result?.primitiveId ?? result ?? null, net, x, y }, [
+				`the label is placed at (${x}, ${y}) without snapping: it names a net only when it touches a wire or pin endpoint; confirm with eda_check get_netlist (a label in empty space does not create the net)`,
+			]);
 		}
 		case 'add_net_flag': {
 			await requireSch(ctx);
@@ -185,8 +338,29 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('INVALID_PARAM', `size supports only ${allowed.join(' / ')} (other values are validated by the current EDA)`);
 			}
 			// Size 是写入专用 key，回读明细表不会返回（§4.9）
-			const result = await callMethod(eda, 'dmt_Schematic', 'modifySchematicPageTitleBlock', [undefined, { Size: { showTitle: false, showValue: true, value: size } }]);
-			return ok(action, { size, applied: result !== false, raw: result ?? null }, ['after resizing, check for out-of-page components with eda_view zoom_to_all + take_screenshot']);
+			// 图页明细表定义未就绪时 EDA 抛 DOCUMENT_NOT_READY；短暂重试后仍失败要给出可读原因
+			let lastError: any = null;
+			for (let attempt = 0; attempt < 3; attempt++) {
+				try {
+					const result = await callMethod(eda, 'dmt_Schematic', 'modifySchematicPageTitleBlock', [undefined, { Size: { showTitle: false, showValue: true, value: size } }]);
+					return ok(action, { size, applied: result !== false, raw: result ?? null }, ['after resizing, check for out-of-page components with eda_view zoom_to_all + take_screenshot']);
+				}
+				catch (error) {
+					lastError = error;
+					if (!/NOT_READY|未就绪/i.test(errorText(error))) {
+						throw new ToolError('PAGE_SIZE_FAILED', `modifySchematicPageTitleBlock failed: ${errorText(error)}`);
+					}
+					await sleep(ctx.host, 600);
+				}
+			}
+			// 实测：API 新建的图页（createSchematicPage）titleBlockData 永远是空对象，重试不会就绪
+			let keys = -1;
+			try {
+				const page = await eda.dmt_Schematic?.getSchematicPageInfo?.(String((await currentDocument(eda))?.uuid ?? ''));
+				keys = page?.titleBlockData ? Object.keys(page.titleBlockData).length : -1;
+			}
+			catch { /* 只用于错误说明 */ }
+			throw new ToolError('PAGE_TITLE_BLOCK_NOT_READY', `the current page has no title-block definition${keys >= 0 ? ` (titleBlockData has ${keys} keys)` : ''}, so the page size cannot be written: ${errorText(lastError)}. Pages created through createSchematicPage stay without a title block; open the page and set the size in the editor's page settings, copy an existing page (dmt_Schematic.copySchematicPage) or create the schematic with dmt_Schematic.createSchematic, whose built-in page carries the title block`);
 		}
 		case 'set_designator': {
 			await requireSch(ctx);
@@ -276,36 +450,55 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const y = finiteNumber(requireArg(args, 'y', action), 'y');
 			const rotation = optionalArg(args, 'rotation', undefined as any);
 			const warnings: string[] = [];
+			// Source add 按 libraryUuid + name 放置，画布 create 需要完整器件条目：先解析一次
+			let device: any = null;
+			try {
+				device = await eda.lib_Device?.get?.(deviceUuid, libraryUuid);
+			}
+			catch (error) {
+				warnings.push(`could not read the device entry ${deviceUuid}: ${errorText(error)}`);
+			}
+			const deviceName = String(args.name ?? device?.name ?? '');
 			// v4.1.83+ Source add 优先；更早版本 / 探测失败回退画布 create（§9.9）
 			if (has(eda, 'sch_SourcePrimitiveComponent', 'add')) {
 				try {
+					const sourceContext = await resolveSourceContext(ctx, args);
+					if (!deviceName) {
+						throw new ToolError('PLACE_FAILED', `could not resolve the device name for ${deviceUuid} (Source add places by libraryUuid + name); pass name explicitly, or use a version with the canvas create fallback`);
+					}
 					const result = await eda.sch_SourcePrimitiveComponent.add({
+						projectId: sourceContext.projectId,
+						schematicName: sourceContext.schematicName,
+						pageName: sourceContext.pageName,
 						libraryUuid,
-						deviceUuid,
+						name: deviceName,
 						x,
 						y,
 						...(rotation !== undefined ? { rotation } : {}),
-						...(args.projectId ? { projectId: args.projectId } : {}),
-						...(args.schematicName ? { schematicName: args.schematicName } : {}),
-						...(args.pageName ? { pageName: args.pageName } : {}),
+						...(args.subPartName ? { subPartName: String(args.subPartName) } : {}),
+						...(args.designator ? { designator: String(args.designator) } : {}),
+						...(args.mirror !== undefined ? { mirror: !!args.mirror } : {}),
 					});
 					if (result && result.ok === false) {
 						throw new ToolError('PLACE_FAILED', `Source add failed: ${String(result.error?.message || JSON.stringify(result.error))}`);
 					}
-					return ok(action, { placed: true, via: 'source', x, y, primitiveId: result?.value?.primitiveId ?? result?.primitiveId ?? null, result: result?.value ?? result ?? null }, warnings);
+					return ok(action, { placed: true, via: 'source', x, y, name: deviceName, primitiveId: result?.value?.primitiveId ?? result?.primitiveId ?? null, result: result?.value ?? result ?? null }, warnings);
 				}
 				catch (error) {
-					if (error instanceof ToolError) {
-						throw error;
-					}
-					warnings.push(`Source add failed, falling back to canvas create: ${String((error as any)?.message || error)}`);
+					// Source 通道失败（参数 / 目标页 / 器件解析）时继续走画布降级，不再直接 rethrow
+					warnings.push(`Source add failed, falling back to canvas create: ${errorText(error)}`);
 				}
 			}
 			if (!has(eda, 'sch_PrimitiveComponent', 'create')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version has neither sch_SourcePrimitiveComponent.add (v4.1.83+) nor sch_PrimitiveComponent.create');
 			}
-			const result = await callMethod(eda, 'sch_PrimitiveComponent', 'create', [{ libraryUuid, deviceUuid }, x, y]);
-			return ok(action, { placed: true, via: 'canvas', x, y, primitiveId: result?.primitiveId ?? null, result: result ?? null }, warnings);
+			const component = device ?? { libraryUuid, uuid: deviceUuid };
+			const result = await callMethod(eda, 'sch_PrimitiveComponent', 'create', [component, x, y, args.subPartName, rotation, args.mirror]);
+			const primitiveId = result?.getState_PrimitiveId?.() ?? result?.primitiveId ?? null;
+			if (!primitiveId) {
+				throw new ToolError('PLACE_FAILED', 'sch_PrimitiveComponent.create returned without a primitiveId; the canvas may have rejected the device (libraries must contain the device and its symbol)');
+			}
+			return ok(action, { placed: true, via: 'canvas', x, y, name: deviceName || null, primitiveId, result: result ?? null }, warnings);
 		}
 		case 'delete_primitives': {
 			await requireSch(ctx);
@@ -373,16 +566,40 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			}
 			const force = optionalArg(args, 'force', true);
+			// 导入前记录网络 / 导线，导入后对比：sch_Document.importChanges 是 PCB→原理图 的「全量导入」，
+			// 浏览器版会重建设计并丢掉 Source 通道写入、PCB 里没有对应变更的导线 / 标签
+			const netsBefore = await countNets(eda);
+			const wiresBefore = await countWires(eda);
 			const imported = await callMethod(eda, 'sch_Document', 'importChanges', [force]);
 			if (!force) {
 				return ok(action, { applied: false, pendingConfirmation: true, raw: imported, note: 'the import confirmation dialog appeared; do not treat it as applied — have the user confirm in EDA, or use force: true' });
 			}
-			const all = await components(eda);
+			// 等原理图内部数据一致后再回读（v4.1.118+ 且原理图激活时可用）
+			if (has(eda, 'sch_Document', 'waitForAllDocsConsistent')) {
+				try {
+					await eda.sch_Document.waitForAllDocsConsistent();
+				}
+				catch { /* 回读兜底 */ }
+			}
+			const warnings = ['sch_Document.importChanges imports PCB→schematic (从 PCB 导入变更) and replaces schematic-side content; to push schematic changes to the PCB use eda_pcb import_changes instead'];
+			const parts = realComponents(await components(eda));
+			const netsAfter = await countNets(eda);
+			const wiresAfter = await countWires(eda);
+			if (wiresBefore >= 0 && wiresAfter >= 0 && wiresAfter < wiresBefore) {
+				warnings.push(`the import removed ${wiresBefore - wiresAfter} wire(s) (${wiresBefore} -> ${wiresAfter}): schematic wiring not present in the PCB was replaced — verify with eda_check get_netlist and redraw what is missing`);
+			}
+			if (netsBefore > 0 && netsAfter >= 0 && netsAfter < netsBefore) {
+				warnings.push(`netlist shrank from ${netsBefore} to ${netsAfter} net(s): the schematic lost connections; verify with eda_check get_netlist before continuing`);
+			}
 			return ok(action, {
 				applied: imported === true || imported?.ok === true,
 				raw: imported,
-				componentCount: all.length,
-			}, ['after importing, verify connections with eda_check({ action: "get_netlist" })']);
+				componentCount: parts.length,
+				netsBefore,
+				netsAfter,
+				wiresBefore,
+				wiresAfter,
+			}, warnings);
 		}
 		default:
 			throw new ToolError('UNKNOWN_ACTION', `eda_schematic does not support action ${action} (get_snapshot / place_component / move_components / add_wires / add_net_label / add_net_flag / set_page_size / set_designator / delete_primitives / import_changes)`);

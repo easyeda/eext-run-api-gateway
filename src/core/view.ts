@@ -3,7 +3,8 @@
  * 3D 预览需 v4.1.112+；浏览器版截图返回 base64（sys_FileSystem 不可用）。
  */
 import type { ToolCtx } from './tool-kit';
-import { blobToBase64, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, sleep, ToolError } from './tool-kit';
+import { openDocumentByUuid } from './project';
+import { blobToBase64, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, sleep, ToolError } from './tool-kit';
 
 const MIME_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
 
@@ -144,6 +145,19 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (!schematicName) {
 				throw new ToolError('PAGE_NOT_FOUND', `parent schematic of page "${pageItem.name}" is not resolvable`);
 			}
+			// 4.1.128 实测：sch_PrimitiveComponent.getAll / renderRegion 都作用于「已打开的图页」，
+			// 目标页不是激活文档时直接报 DOCUMENT_NOT_ACTIVE；先打开目标页再渲染
+			try {
+				const active = await currentDocument(eda);
+				if (String(active?.uuid || '') !== String(pageItem.uuid) && has(eda, 'dmt_EditorControl', 'openDocument')) {
+					await openDocumentByUuid(ctx, pageItem.uuid);
+					await sleep(ctx.host, 500);
+					warnings.push(`opened "${pageItem.name}" before rendering (the renderer reads the active page)`);
+				}
+			}
+			catch (error) {
+				warnings.push(`could not activate the target page before rendering: ${String((error as any)?.message || error)}`);
+			}
 			// 区域：显式 x1/y1/x2/y2，否则按器件坐标自动拟合（+100 边距，单位 10mil；空页回退 A4 整页）
 			const A4 = { minX: 0, minY: 0, maxX: 1170, maxY: 825 };
 			let region: { minX: number; minY: number; maxX: number; maxY: number };
@@ -180,14 +194,33 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const format = args.format === 'svg' ? 'svg' : 'png';
 			const widthValue = Number(args.width);
 			const width = Number.isFinite(widthValue) && widthValue > 0 ? widthValue : undefined;
-			const rendered = await eda.sch_Document.renderRegion({
+			const renderArgs = {
 				projectId: projectInfo.uuid,
 				schematicName,
 				pageName: pageItem.name,
 				region,
 				width,
 				format,
-			});
+			};
+			let rendered = await eda.sch_Document.renderRegion(renderArgs);
+			if (!rendered || rendered.ok !== true) {
+				// 实测 renderRegion 仍要求目标图页在编辑器里打开：接到 NOT_ACTIVE 类错误时自动打开并重试一次
+				const code = String(rendered?.error?.code || '');
+				const message = String(rendered?.error?.message || '');
+				if (/DOCUMENT_NOT_ACTIVE|DOC_NOT_ACTIVE|DOCUMENT_NOT_OPEN|NOT_OPEN/i.test(`${code} ${message}`) && has(eda, 'dmt_EditorControl', 'openDocument')) {
+					warnings.push(`renderRegion needs the page open in the editor (${code || 'not active'}); opened "${pageItem.name}" and retried once`);
+					const tabId = await callMethod(eda, 'dmt_EditorControl', 'openDocument', [pageItem.uuid]);
+					if (tabId && has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
+						try {
+							await eda.dmt_EditorControl.waitForDocumentReady(tabId);
+						}
+						catch {
+							await sleep(ctx.host, 1000);
+						}
+					}
+					rendered = await eda.sch_Document.renderRegion(renderArgs);
+				}
+			}
 			if (!rendered || rendered.ok !== true) {
 				const code = String(rendered?.error?.code || 'RENDER_FAILED');
 				const message = String(rendered?.error?.message || 'renderRegion returned no file');

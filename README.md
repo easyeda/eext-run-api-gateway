@@ -191,7 +191,7 @@ stdio 会先找正在运行的本地服务；找不到时自动在后台拉起�
 | `eda_export` | 文件落盘：`export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` 预设 + `save_file` 任意接口兜底 |
 | `eda_task` | 按 taskId 查任务状态（超时 / 响应丢失后取回迟到结果） |
 | `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page`（原理图渲染图 png / svg）/ `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
-| `eda_order` | 下单：`order_pcb` / `order_smt` / `order_components` / `order_layout` / `order_shell3d`；默认只回 URL，不自动打开不自动提交 |
+| `eda_order` | 下单：`order_pcb` / `order_smt` / `order_components` / `order_layout`；默认只回 URL，不自动打开不自动提交 |
 
 兜底调用（`eda_call` / `eda_script`）的类参数名为 `className`，且必须先用 `eda_api` 确认签名；
 语义工具（`eda_pcb` 等）内部已做版本探测与 v3.2 降级，直接调用，失败按 `error.code` 处理。

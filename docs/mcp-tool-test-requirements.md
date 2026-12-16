@@ -46,6 +46,10 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
 **开工第一件事：调 `eda_context`**，把 `edaVersion`、`runtime`、`isWeb` / `isClient`、
 `capabilities.systemApi` / `capabilities.saveFile`、画布选中信息写入报告。不要凭记忆填写。
 
+开工前确认**只应有一个 EDA 运行时在线**：桥接会把任务分摊给所有在线运行时（按最近轮询时间轮转），
+旧标签页里残留的旧版扩展会和新版交替执行，导致同一工具时好时坏。若用户开着多个 EDA 标签页，
+请其关闭旧标签页或刷新页面后再开始；本测试不自行修改桥接配置。
+
 `EDA_NOT_CONNECTED` 说明扩展没连上桥接。**停下并告知用户**按顺序检查：本地服务窗口是否打开 → 扩展
 「外部交互」是否开启 → 是否点过菜单打开 Run API Gateway 面板（扩展只在用户点开面板后才连接）→
 端口是否在 49800–49809。不要自行重装、改配置或重启服务。
@@ -114,7 +118,10 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
    应返回 `createdBoard: false`，且 `documents` 里每类文档只有 1 个（不得重复建板子 / 原理图 / PCB）**；
    若返回 `UNSUPPORTED_IN_VERSION`，记 SKIP 并请用户手工建空工程（报告注明人工介入）。
 3. `eda_project get_status`：确认当前工程就是刚创建的工程；`list_projects` 能在列表里找到它；
-   `open_project` 再打开一次（验证切换接口）。
+   `open_project` 再打开一次（验证切换接口）。**深分页回归**：`list_projects` 用 `limit:50`、
+   `offset:0/50/100/150` 连续翻页，每次后跟一次 `eda_context` 确认连接正常；返回应带 `hasMore` / `nextOffset`
+   （截断时照 `nextOffset` 继续，不要重试同一页）；offset 150 也必须正常返回，出现 `TASK_UNKNOWN` /
+   `EDA_NOT_CONNECTED` 记 FAIL。
 4. `eda_api` + `eda_call`：调 `sys_Environment.getEditorCurrentVersion`；再分别用不存在的类、存在类+不存在方法，
    确认返回 `CLASS_NOT_FOUND` / `METHOD_NOT_FOUND`。
 5. `eda_script`：`return eda.sys_Environment.isClient()`；写一个 `throw new Error('boom')` 确认返回
@@ -124,16 +131,27 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
 
 ### P1 选型与建库
 
-**用到**：`eda_library` 全部 15 个 action、`eda_api`。
+**用到**：`eda_library` 全部 17 个 action、`eda_api`。
 
 1. `list_libraries` 取系统库与个人库 uuid。
 2. `search_devices`：系统库搜 LDO（`scope:"system"`）、`scope:"personal"` 各一次；`batch_search_devices`
    多关键词（如 `["AMS1117","0603","0805"]`）一次查；`search_footprints` 搜 `0603` / `SOT-23-5`；
    `search_models3d` 搜一个器件。
-3. 选型：确定 U1、C1、C2、R1、LED1 的库器件。对选中的器件 `get_source` 看源码。
-4. 把需要编辑的系统器件 `copy_entry` 到个人库；对副本 `modify_entry` 改描述、`update_source` 回写相同内容。
+3. 选型：确定 U1、C1、C2、R1、LED1 的库器件。对选中的器件 `get_source` 看源码；读回的 `DOCHEAD`
+   uuid 必须与请求条目一致（不一致工具应报 `SOURCE_MISMATCH`，记录为通过）。
+4. 把需要编辑的系统器件 `copy_entry` 到个人库（**浏览器版**返回 `UNSUPPORTED_IN_BROWSER`——
+   `lib_*.copy` 会阻塞渲染器并拖断扩展连接，属运行时限制，记 SKIP；改用 `create_symbol` /
+   `create_footprint` / `create_device` 自建，或桌面客户端再验证复制）；对副本 `modify_entry` 改描述（描述用顶层 `description`；其余属性键见工具 schema，工具会逐项回读，未落库报 `MODIFY_FAILED`）、`update_source` 回写相同内容
+   （工具**无论接口返回什么都回读比对**：内容未变化返回 `ok` + `updated:false` + `unchanged:true` + warning，属正常，不要重试；
+   改了内容但回读仍是旧值必须返回 `UPDATE_FAILED`，返回 `ok` 即记 FAIL）。
 5. 若需要自建器件：`create_symbol` / `create_footprint` / `create_device`，再用 `bind_footprint` 绑定；
-   有 3D 模型时 `bind_model3d`。最后 `render_entry` 出图确认外观。
+   用 `wizard` 生成封装后工具会先保存编辑页再关闭（返回 `saved`）；`saved:true` 时紧接着 `get_source`
+   必须读得到源码（回归项：未保存过的封装只有打开编辑页才可读，曾导致 `SOURCE_READ_FAILED`）；
+   `saved:false` 记 warning，需人工在 EDA 里打开该封装并保存一次；
+   `create_*` 偶发抛空错误（库编辑器忙 / 重名）时工具报 `CREATE_FAILED` 并带名称与库 uuid；先 search 确认没建成
+   再换名重试，不要连续盲目重试；
+   有 3D 模型时 `bind_model3d`。最后 `render_entry` 出图确认外观（`kind` 可用 `footprint` / `symbol` / `device`；
+   浏览器版渲染 `symbol` 会掉线，工具返回 `UNSUPPORTED_IN_BROWSER`——按通过记录，改用 `footprint` 或放置后截图）。
 6. 用 `eda_api` 查所用库接口签名（`className` / `className+methodName` 各一次），确认参数与本文一致。
 
 **验收**：至少 5 个可用器件（含封装），并给出选型表（位号、型号、库、uuid、封装）；个人库里能看到
@@ -145,11 +163,17 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
 add_net_label / add_net_flag / set_page_size / set_designator / delete_primitives`。
 
 1. `open_page` 打开 `create_project` 返回的 `board.pageUuid`（按 name 或 uuid；名称以 `get_status` 的 pages 为准），
-   `set_page_size` 设 A3 或 A4。
-2. `place_component` 放置全部器件（A4 画布约 1170×825，单位 10mil，器件分散摆放）。
+   `set_page_size` 设 A3 或 A4。若图页是 `createSchematicPage` 新建的（titleBlockData 为空），会返回
+   `PAGE_TITLE_BLOCK_NOT_READY`——这是平台限制，记录后继续，不算失败。
+2. `place_component` 放置全部器件（A4 画布约 1170×825，单位 10mil，器件分散摆放）。工具会自动从库解析
+   器件名并解析 projectId / schematicName / pageName；Source 分支失败会降级画布 create，返回值里保留 warning。
 3. `move_components` 调整一次位置（验证移动接口）。
 4. `add_wires` 连接：U1.VIN–C1、U1.VOUT–C2、U1.GND–C1/C2.GND、R1–LED1 等；水平/垂直走线，端点落在引脚上。
+   优先走 Source 通道（`projectId` / `schematicName` / `pageName` 自动从活动图页反查）；返回 `via:"source"` 表示走 Source。
+   Source 不做吸附：返回 `net: null` + warning 表示这条线没连上网络，必须按 `get_snapshot` 的引脚坐标精确重画。
 5. `add_net_label` 给网络命名（`VIN`、`3V3`、`LED_A`）；`add_net_flag` 放电源（VIN/3V3）与地（GND）标志。
+   标签不吸附：只有落在导线 / 引脚端点上才并网，返回的 warning 会提示这一点；连续快速创建可能滞后，
+   用 `get_netlist` 复核，缺网络就稍等后重画该标签（不要重复建整批标签）。
 6. `set_designator` 确认/设置位号（U1、C1、C2、R1、LED1）。
 7. 故意画一条多余的线再 `delete_primitives` 删掉（验证删除）。
 8. `get_snapshot` 复核器件与引脚。
@@ -162,6 +186,7 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
 **用到**：`eda_check get_netlist / run_drc`。
 
 1. `get_netlist`（格式 `Protel2`）：确认 `VIN` / `3V3` / `GND` / `LED_A` 都存在，且每个网络 ≥2 个引脚。
+   空网表会返回 `ok:true` + `empty:true` + warning（只有 `PROTEL NETLIST 2.0` 这类格式头也算空，说明还没有引脚连上网络），按失败处理并回 P2 修正。
 2. `run_drc`（`target:"schematic"`）：`errorCount` 必须为 0；warnings 逐条记录。
 
 **验收**：网表与设计一致；原理图 DRC 0 错误。若网表缺网络，回 P2 修正后重跑（最多两轮）。
@@ -171,11 +196,18 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
 **用到**：`eda_schematic import_changes`、`eda_pcb import_changes / get_snapshot / set_outline / get_stackup /
 set_layers / set_stackup`。
 
-1. 先用 `eda_pcb import_changes` 或 `eda_schematic import_changes` 把原理图变更同步到 PCB（按文档建议的方向，
-   以工具描述为准），确认 PCB 出现全部位号。
+1. 先用 `eda_pcb import_changes` 把原理图变更同步到 PCB（原理图 → PCB 的方向）。`eda_schematic import_changes`
+   是**反向**（PCB → 原理图）的**全量重导**，会替换原理图侧导线 / 标签：只在确需从 PCB 拉回变更时使用，
+   调用后检查返回的 `netsBefore / netsAfter / wiresBefore / wiresAfter` 与 warning，再用 `get_netlist` 复核。
+   确认 PCB 出现全部位号。工具导入后会自动轮询回读；若 `componentCount` 仍为 0 并带
+   warning，**不要立刻重导**（会复制器件），先 `get_snapshot` 确认。
 2. `get_snapshot`：核对器件数与原理图一致，记录 `outlineIds`、`counts`。
-3. `set_outline` 画 30×20 mm 矩形；再以 `replaceExisting: true` 重画 32×22 mm（验证 `deletedIds`）。
-4. `get_stackup` 读层叠；`set_layers` 设 2 层；`set_stackup` 设板厚 1.6 mm（若签名不同按 `eda_api` 结果调用）。
+3. `set_outline` 画 30×20 mm 矩形；再以 `replaceExisting: true` 重画 32×22 mm（验证 `deletedIds` 与 `outlineIds`）。
+   板框两种形态都合法：`createdAs:"polyline"`（闭合折线）或 `createdAs:"lines"`（板框层独立直线）；
+   调用后 `outlineIds` 必须非空，否则工具应报 `OUTLINE_FAILED`。
+4. `get_stackup` 读层叠；`set_layers` 设 2 层；`set_stackup` 设板厚 1.6 mm：必须把 `get_stackup` 返回的整份 layers 数组
+   改掉对应条目的厚度后再提交；只传 `thickness` 会返回 `INVALID_PARAM`（属预期，记通过）。回读与写前一致时工具带 warning，
+   要如实记录是否真的改成 1.6 mm（若签名不同按 `eda_api` 结果调用）。
 
 **验收**：PCB 器件与原理图一一对应；板框唯一且尺寸正确；2 层；`set_outline` 返回的 `deletedIds`
 与替换前 `outlineIds` 一致。
@@ -208,10 +240,14 @@ add_fill / set_designator / delete_primitives / commit_command_group`、`eda_api
 **用到**：`eda_check run_drc / get_unrouted`、`eda_pcb get_snapshot`、`eda_view take_screenshot /
 take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_selected`。
 
-1. `get_snapshot`：每个组件 `primitiveId` 非空；`outlineIds` 唯一；`counts` 含铺铜/导线/过孔。
-2. `run_drc`（`target:"pcb"`）：`errorCount` 必须为 0；记录 violations 结构与 warning 数。
-3. `get_unrouted`：`unroutedCount` 必须为 0；不为 0 则回 P5 补线（最多两轮）。
-4. `take_screenshot`（2D）、`take_screenshot_3d`（PCB 激活）、`render_page`（原理图）。
+1. `get_snapshot`：每个组件 `primitiveId` 非空（无位号的电源标志 / 端口在 `otherPrimitives` 里，不算器件）；
+   `outlineIds` 唯一；`counts` 含铺铜/导线/过孔。
+2. `run_drc`（`target:"pcb"`）：`passed` 要求 `state:"passed"` 且 `totalCount:0`；`errorCount` 等于 `totalCount`；
+   若返回 `incomplete:true`（`failedItems>0` / `state` 为 incomplete/checking/notChecked），视为「未完成」，不能记通过，重跑一次。
+3. `get_unrouted`：`unroutedCount` 必须为 0；不为 0 则回 P5 补线（最多两轮）。工具分页读全飞线，
+   只在飞线计算处于 `inactive` 时启动一次计算；返回带「刚启动计算」warning 时等画布稳定后重跑一次再判定。
+4. `take_screenshot`（2D）、`take_screenshot_3d`（PCB 激活）、`render_page`（原理图；传目标页的 uuid，
+   工具会先打开该图页再渲染，返回带「已打开」warning 属正常）。
 5. `zoom_to_all`、`zoom_to_region`（显式区域）、`zoom_to_selected`（先选中一个对象；没有选中时记录实际返回）。
 
 **验收**：PCB DRC 0 错误、未布线 0；三张图落盘（浏览器版为 base64，保存到输出目录）。
@@ -221,28 +257,35 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
 **用到**：`eda_export export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist / save_file`。
 
 1. 依次导出 BOM、Gerber、坐标文件、STEP、PDF、网表到输出目录，**逐个确认文件存在且大小 >0**。
-2. `save_file`：用 `className` / `method` 再调一次返回文件的接口（如 PCB 制造数据接口）落盘，验证通用兜底。
+   BOM / 坐标的 `format` 只能是 `csv`（默认）或 `xlsx`，网表类型（`JLCEDA` 等）只属于 `export_netlist`；
+   给 `export_bom` 传 `format:"JLCEDA"` 应返回 `INVALID_PARAM`（浏览器版非法 fileType 会拖断连接，属预期拦截）。
+   浏览器版 `export_pdf` 预期返回 `EXPORT_PDF_UNSUPPORTED_BROWSER`（PDF 接口会阻塞并导致扩展掉线），
+   记录为已知限制，改用 `eda_view render_page` 出图；桌面版再验证 PDF。
+   `export_netlist` 的类型走 `format`（如 `Protel2`），它是 `getNetlistFile` 的第二个参数——文件名与类型分开传。
+2. `save_file`：用 `className` / `method` 再调一次返回文件的接口（如 PCB 制造数据接口）落盘，验证通用兜底；
+   类名大小写不敏感（`PCB_ManufactureData` 与 `pcb_ManufactureData` 等价）。
 3. 交叉核对：BOM 位号集合 = PCB 快照位号集合；坐标文件位号数一致；Gerber 至少含顶层/底层/丝印/钻孔。
 
 **验收**：6 类文件齐全非空；BOM 与 PCB 位号一致；坐标文件可读。
 
 ### P8 下单与任务回查
 
-**用到**：`eda_order` 全部 5 个 action、`eda_task`。
+**用到**：`eda_order` 全部 4 个 action、`eda_task`。
 
-1. `order_pcb`、`order_smt`、`order_components`、`order_layout`、`order_shell3d`：取回 URL 即可；
-   **不得自动打开浏览器、不得提交订单**。缺少必要参数时确认返回 `INVALID_PARAM`。
+1. `order_pcb`、`order_smt`、`order_components`、`order_layout`：取回 URL 即可；
+   **不得自动打开浏览器、不得提交订单**。缺少必要参数时确认返回 `INVALID_PARAM`；
+   `open` / `confirm` 必须是布尔值，传 `"yes"` 这类字符串应返回 `INVALID_PARAM` 且**不得打开任何页面**（此项可直接验证）。
 2. `eda_task`：用 P0 中某个失败调用返回的 `taskId` 查一次；再用不存在的 id 查一次，确认返回
    `state:'unknown'` 而不抛异常。
 
-**验收**：5 个 URL；任务状态可查；没有任何外部下单动作。
+**验收**：4 个 URL；任务状态可查；没有任何外部下单动作。
 
 ### P9 收尾
 
 **用到**：`eda_project save_document / close_document`、`eda_pcb get_snapshot`（终检）。
 
-1. `save_document` 保存原理图与 PCB；保存后再取一次快照确认内容仍在。
-2. `close_document` 关闭测试中打开的临时文档（保留工程本身，按用户要求处理）。
+1. `save_document` 分别用原理图 / PCB 的 `uuid` 保存（返回的 `target` 必须与请求文档一致）；保存后再取一次快照确认内容仍在。
+2. `close_document` 用 `uuid` 关闭测试中打开的临时文档（返回的 `uuid` 必须与请求一致，保留工程本身，按用户要求处理）。
 3. 生成报告（第 8 节），清理输出目录中的过程文件（报告与最终交付物保留）。
 
 **验收**：工程保存成功；报告齐全。
@@ -287,7 +330,7 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
 | eda_export | export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist / save_file | P7 |
 | eda_task | 已知 taskId / 不存在 id | P8 |
 | eda_view | take_screenshot / take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_selected | P6 |
-| eda_order | order_pcb / order_smt / order_components / order_layout / order_shell3d | P8 |
+| eda_order | order_pcb / order_smt / order_components / order_layout | P8 |
 
 若某个 action 因版本或运行时无法执行，在报告里记 SKIP + 门槛；覆盖率不得用「调用一次空参数」来补齐。
 

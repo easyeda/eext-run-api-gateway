@@ -199,7 +199,7 @@ The settings page generates ready-to-copy JSON.
 | `eda_export` | File output: `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` presets + `save_file` for any file-returning API |
 | `eda_task` | Query a task state by taskId (retrieve late results after timeouts / lost responses) |
 | `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page` (schematic render as png / svg) / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
-| `eda_order` | Ordering: `order_pcb` / `order_smt` / `order_components` / `order_layout` / `order_shell3d`; URL-only by default, never opens or submits automatically |
+| `eda_order` | Ordering: `order_pcb` / `order_smt` / `order_components` / `order_layout`; URL-only by default, never opens or submits automatically |
 
 Fallback calls (`eda_call` / `eda_script`) use `className` and must be confirmed with
 `eda_api` first; the semantic tools (`eda_pcb` etc.) already probe versions and degrade for v3.2

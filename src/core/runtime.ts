@@ -286,7 +286,7 @@ export class BridgeRuntime {
 			this.host.log('info', `API 索引已更新到 EDA ${payload.edaVersion}（${payload.types.length} 个类型）`);
 			if (this.connected) {
 				try {
-					await this.client.request('/v1/docs/snapshot', {
+					await this.client.request('/v1/docs/get_snapshot', {
 						method: 'PUT',
 						body: { edaVersion: payload.edaVersion, types: payload.types },
 						timeout: 30000,
@@ -318,9 +318,9 @@ export class BridgeRuntime {
 		try {
 			const current = String(this.host.eda.sys_Environment?.getEditorCurrentVersion?.() || '');
 			const stored = parseStoredIndex(this.host.storageGet(KEY_DOCS_INDEX));
-			const remote = (await this.client.request<{ snapshot: { edaVersion: string; createdAt: number; types: number } | null }>('/v1/docs/snapshot')).snapshot;
+			const remote = (await this.client.request<{ get_snapshot: { edaVersion: string; createdAt: number; types: number } | null }>('/v1/docs/get_snapshot')).get_snapshot;
 			const upload = async (index: { edaVersion: string; types: any[] }) => {
-				await this.client.request('/v1/docs/snapshot', { method: 'PUT', body: { edaVersion: index.edaVersion, types: index.types }, timeout: 30000 });
+				await this.client.request('/v1/docs/get_snapshot', { method: 'PUT', body: { edaVersion: index.edaVersion, types: index.types }, timeout: 30000 });
 			};
 			if (stored && stored.edaVersion === current) {
 				if (!remote || remote.edaVersion !== stored.edaVersion || remote.types !== stored.types.length || remote.createdAt < stored.updatedAt) {
