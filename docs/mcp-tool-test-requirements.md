@@ -1,279 +1,316 @@
-# Run API Gateway MCP 工具全量测试需求（独立版）
+# Run API Gateway MCP 工具验收测试需求：从 0 到 1 完成一块电源指示灯板
 
-> **读者**：执行测试的外部 Agent。本文档是独立自足的，你**不需要、也无法**访问 Run API Gateway 的源码仓库；
+> **读者**：执行测试的外部 Agent。本文档独立自足，你**不需要、也无法**访问 Run API Gateway 的源码仓库；
 > 所有需要的信息都在本文档、MCP 工具定义（`tools/list`）和运行时返回值里。
 > 与本文件冲突时，以运行中的 MCP 服务器返回的工具 schema 与 `eda_api` 的文档为准，并在报告里记录差异。
 
 ## 0. 被测系统简介
 
-Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的一个扩展 + 本机桥接服务，把 EDA 通过 MCP 暴露给 AI Agent：
+Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥接服务，把 EDA 通过 MCP 暴露给 Agent：
 
 ```
-你（Agent） ⇄ MCP（HTTP: http://127.0.0.1:<port>/mcp 或 stdio 转发） ⇄ 本机桥接服务 ⇄ 长轮询 ⇄ EDA 扩展
+你（Agent） ⇄ MCP（HTTP: http://127.0.0.1:<port>/mcp 或 stdio 转发） ⇄ 本机桥接服务 ⇄ EDA 扩展
 ```
 
-- 桥接服务只监听 `127.0.0.1`，端口在 49800–49809 之间；除健康检查与配对外都需要 Bearer 令牌。
-- 扩展与桥接都**不做审批、不做权限模式**：拿到令牌的 Agent 可以调用全部 EDA 接口，**包括写操作**。
-  你是唯一的守门人：只做本需求允许的操作。
-- 13 个 MCP 工具：`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_script`、
+- 桥接只监听 `127.0.0.1`，端口 49800–49809；除健康检查与配对外都需要 Bearer 令牌。
+- 扩展与桥接**不做审批、不做权限模式**：你有能力调用全部 EDA 接口，包括写操作。你是唯一的守门人。
+- 共 13 个 MCP 工具：`eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_script`、
   `eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`。
-- 工具描述（`tools/list` 里的 `description`）是行为约定的第一手资料，执行前先读一遍。
+- 工具描述（`tools/list` 的 `description`）是行为约定的第一手资料，执行前先通读。
 
-## 1. 目标
+## 1. 测试方法：以工程交付驱动工具覆盖
 
-1. 验证 13 个工具、68 个 action（本文矩阵共 85 个用例）在当前 EDA 版本上可用。
-2. 区分**成功、降级成功（版本不支持已正确降级）、真失败**；重点抓「返回 `ok: true` 但内容是空的/错的」这类伪成功。
-3. 验证第 7 节的重点断言。
-4. 产出一份可直接评审的报告（第 8 节规格）。
+**不要**按接口清单孤立地逐个调用——那样测不出工具在真实工程里是否可用。本测试的做法是：
+
+> 以一个工程师的工作流，**从空工程开始，只用 MCP 工具**，完成一块可制造的 5V→3.3V 电源指示灯板：
+> **建工程** → 选型建库 → 画原理图 → 原理图校验 → 转 PCB → 板框叠层 → 布局布线覆铜 → 设计校验 →
+> 制造输出 → 下单 → 收尾。
+> 每个阶段都必须真实推进工程，阶段之间产物要能对上（原理图 ↔ PCB ↔ 网表 ↔ BOM ↔ Gerber）。
+> 工具是否正常，由**工程是否真的做出来并且自洽**来判定；同时要求 13 个工具、69 个 action 全部被真实用到
+> （覆盖率见第 7 节）。
+
+用户只负责：保持 EDA 与桥接连接。工程本身由你用 `eda_project create_project` 从零创建，不得让用户手工
+建工程、画图、布线或补操作。若用户手动改了工程，报告里要注明并重新取快照确认。
 
 ## 2. 环境与前置条件
 
 | 项 | 要求 | 自查方式 |
 |---|---|---|
-| EDA | 嘉立创EDA专业版桌面客户端优先；浏览器版可作为第二组单独记录 | `eda_context` 的 `runtime` / `isClient` |
-| 扩展 | Run API Gateway 已安装，扩展「外部交互」已开启 | 由用户确认 |
+| EDA | 嘉立创EDA专业版桌面客户端优先；浏览器版作为第二组单独记录 | `eda_context` 的 `runtime` / `isClient` |
+| 扩展 | Run API Gateway 已安装，「外部交互」已开启 | 由用户确认 |
 | 桥接 | 本地服务运行中，MCP 端点可达 | 工具调用不返回 `EDA_NOT_CONNECTED` |
-| 令牌 | 你的 MCP 客户端已配置 `Authorization: Bearer <token>` | 能正常 `tools/list` / 调用工具 |
-| 工作目录 | 用来写导出文件与报告的可写目录（由调用者指定；未指定用当前工作目录） | — |
+| 令牌 | MCP 客户端已配置 `Authorization: Bearer <token>` | `tools/list` 与工具调用正常 |
+| 测试工程 | 不需要用户预先创建：由 Agent 用 `eda_project create_project` 从零创建（默认带一块 Board：原理图页 + PCB） | 创建返回的 `project.uuid` 与 `board.pageUuid` 非空 |
+| 工作目录 | 调用者指定的可写目录，用于导出文件与报告；未指定用当前工作目录 | — |
 
-**开始前必须先调 `eda_context`**，把以下信息写进报告头部（不要凭记忆填写）：
+**开工第一件事：调 `eda_context`**，把 `edaVersion`、`runtime`、`isWeb` / `isClient`、
+`capabilities.systemApi` / `capabilities.saveFile`、画布选中信息写入报告。不要凭记忆填写。
 
-- `edaVersion`（EDA 版本）、`runtime`（`desktop` / `browser`）、`isWeb` / `isClient`；
-- `capabilities.systemApi` / `capabilities.saveFile`（桌面版才有系统级文件能力）；
-- 当前画布选中信息。
+`EDA_NOT_CONNECTED` 说明扩展没连上桥接。**停下并告知用户**按顺序检查：本地服务窗口是否打开 → 扩展
+「外部交互」是否开启 → 是否点过菜单打开 Run API Gateway 面板（扩展只在用户点开面板后才连接）→
+端口是否在 49800–49809。不要自行重装、改配置或重启服务。
 
-若返回 `EDA_NOT_CONNECTED`：说明扩展没连上桥接。**停止测试并告知用户**按顺序检查：
-本地服务窗口是否打开 → 扩展「外部交互」是否开启 → 是否点过菜单打开 Run API Gateway 面板
-（扩展只在用户点开面板后才连接）→ 端口是否在 49800–49809。不要自行重装或改配置。
+## 3. 工程规格（交付什么）
 
-## 3. 测试数据与隔离（重要）
+| 项 | 规格 |
+|---|---|
+| 工程名 | `Gateway-Test-<年月日>`，由 `eda_project create_project` 创建（`withBoard` 保持默认 true） |
+| 功能 | 5V 输入 → 3.3V LDO 输出，带 LED 电源指示 |
+| 器件（最少） | U1 LDO（5 脚，SOT-23-5 / SOT-223 均可）、C1 10µF、C2 10µF、R1 1k、LED1 —— 共 ≥5 个 |
+| 网络（最少） | `VIN`（5V 输入）、`3V3`（LDO 输出）、`GND`、`LED_A`（R1 与 LED 之间） |
+| 板框 | 矩形 30×20 mm；允许中途重画为 32×22 mm 以验证替换板框 |
+| 层数 | 2 层，板厚 1.6 mm |
+| 覆铜 | GND 网络覆铜（pour）覆盖板框内缩区域 |
+| 输出 | BOM、Gerber、坐标文件、STEP、PDF、网表，各 ≥1 个非空文件 |
 
-1. **必须使用一个可随意修改的测试工程**（空工程或用户明确指定的废弃工程）。
-   工具集没有「新建工程」能力，所以：
-   - 若当前已打开的是测试工程 → 直接使用；
-   - 若是用户正式工程 → **停下来**，请用户新建/打开一个空工程后再继续，**不得在正式工程上做任何写操作**。
-2. 读操作（`list_projects` / `get_status` / `get_snapshot` 等）可以看用户工程，但**不修改**。
-3. 库操作：系统库只读；新建/修改条目一律放在**个人库**（`scope: "personal"`），禁止修改或删除系统库条目。
-4. 导出文件、截图写到调用者指定的目录（默认当前工作目录下的 `tool-test-output/`），测试结束清理。
-5. 每次写操作前先读快照，写后立即复查；不要连续堆写操作。
+**器件替代规则**（系统库器件成千上万，不要求完全一致）：
 
-## 4. 执行流程
+1. 优先选**带封装**的系统库器件，能直接放置；
+2. 找不到目标型号时，允许用电气等效的替代器件（如其他 LDO、其他 0603 电阻），但必须在报告里写明替代关系；
+3. 系统库里连封装都没有时，用 `eda_library` 的 `create_symbol` / `create_footprint` / `create_device`
+   在**个人库**里建通用器件，再用 `bind_footprint` 绑定——这条路径本身也是被测试对象；
+4. 禁止修改或删除系统库条目；个人库的新建条目测试结束后保留或按用户要求删除。
 
-1. `eda_context` 记录环境；`eda_project get_status` 确认当前工程是否为测试工程（不是则按第 3 节停下）。
-2. 准备素材：一个可放置的库器件（用于 PCB / 原理图放置）、一块 PCB、一个原理图页。
-3. 按第 6 节矩阵逐项执行，每项当场判定（第 5 节）；某项失败后，先记录复现参数，再判断是否继续该工具的其它 action。
-4. 执行第 7 节重点断言。
-5. 按第 8 节写报告，然后执行第 9 节清理。
-
-## 5. 判定规则
+## 4. 判定规则
 
 | 结论 | 条件 |
 |---|---|
-| PASS | 返回结构符合断言，关键字段非空且语义正确 |
-| SKIP | 返回 `UNSUPPORTED_IN_VERSION` / `API_UNAVAILABLE_IN_BROWSER`，且该能力确实有版本/运行时门槛（在报告里记录门槛） |
-| FAIL | 返回码与断言不符；或 `ok: true` 但关键字段为空/结构与断言不符（伪成功，**最高优先级**）；或超时且 `eda_task` 查不到结果 |
-| BLOCKED | 前置条件缺失（未连接、无测试工程），报告里写明原因 |
+| PASS | 阶段产物符合验收标准，返回结构正确，关键字段非空且语义正确 |
+| SKIP | 返回 `UNSUPPORTED_IN_VERSION` / `API_UNAVAILABLE_IN_BROWSER`，且该能力确属版本/运行时门槛（记录门槛） |
+| FAIL | 返回码与预期不符；或 `ok: true` 但关键字段为空/语义错误（伪成功，**最高优先级**）；或超时且 `eda_task` 查不到 |
+| BLOCKED | 前置条件缺失（未连接、无法创建工程且用户也未提供），写明原因 |
 
-判定看 `error.code`，不要按报错文本猜。常见错误码：
+判定看 `error.code`，不要按报错文本猜。常见码：
 
-| 码 | 含义 | 该怎么处理 |
+| 码 | 含义 | 处理 |
 |---|---|---|
 | `EDA_NOT_CONNECTED` | 扩展没连上桥接 | 停止，按第 2 节让用户检查 |
-| `UNSUPPORTED_IN_VERSION` | 当前 EDA 版本没有该能力 | 记 SKIP，并在报告写版本门槛 |
-| `API_UNAVAILABLE_IN_BROWSER` | 浏览器版没有系统级接口 | 记 SKIP（运行时能力差异，不是安全限制） |
-| `INVALID_PARAM` | 参数缺失或非法 | 检查调用参数；若按本文档传参仍报错，记 FAIL |
-| `DOC_NOT_ACTIVE` / `DOC_TYPE_MISMATCH` | 当前激活文档类型不对 | 先 `eda_project open_page` 激活目标文档再重试一次 |
-| `DESIGNATOR_NOT_FOUND` / `DESIGNATOR_AMBIGUOUS` | 位号不存在 / 重复 | 用快照里的 `primitiveId` 指定目标 |
-| `CLASS_NOT_FOUND` / `METHOD_NOT_FOUND` | `eda_call` 的类或方法不存在 | 先用 `eda_api` 查证；查证后仍不存在即为用例预期结果 |
-| `SCRIPT_ERROR` | `eda_script` 脚本抛错 | 检查 message 里的 `line N:M` 是否指向脚本行 |
-| `TOOL_TIMEOUT` / `TASK_TIMEOUT` | 执行超时、结果未知 | 用 `eda_task` 按 `taskId` 查迟到结果，**不要盲目重试写操作** |
+| `UNSUPPORTED_IN_VERSION` | 当前 EDA 版本没有该能力 | 记 SKIP，报告写版本门槛 |
+| `API_UNAVAILABLE_IN_BROWSER` | 浏览器版没有系统级接口 | 记 SKIP（能力差异，不是安全限制） |
+| `INVALID_PARAM` | 参数缺失/非法 | 先检查自己的参数；按本文档传参仍报错记 FAIL |
+| `DOC_NOT_ACTIVE` / `DOC_TYPE_MISMATCH` | 激活文档类型不对 | 用 `eda_project open_page` 激活目标文档后重试一次 |
+| `DESIGNATOR_NOT_FOUND` / `DESIGNATOR_AMBIGUOUS` | 位号不存在/重复 | 用快照里的 `primitiveId` 指定 |
+| `CLASS_NOT_FOUND` / `METHOD_NOT_FOUND` | `eda_call` 的类/方法不存在 | 先用 `eda_api` 查证；查证后仍不存在即预期结果 |
+| `SCRIPT_ERROR` | `eda_script` 抛错 | 检查 message 里的 `line N:M` 是否指向脚本行 |
+| `TOOL_TIMEOUT` / `TASK_TIMEOUT` | 超时、结果未知 | 用 `eda_task` 按 `taskId` 查迟到结果，**不要盲目重试写操作** |
 
-返回 `isError: true` 的结果里带 `taskId`，可在 `eda_task` 里查状态。部分工具成功时会带 `warnings` 数组，
-warnings 不是失败，但必须记录。
+`isError: true` 的结果带 `taskId`。成功结果可能带 `warnings`：不是失败，但必须记录。
 
-## 6. 工具与动作矩阵
+## 5. 分阶段任务单
 
-> 参数只列关键字段；完整 schema 以 `tools/list` 为准。`eda_call` / `eda_script` 调用前必须先用 `eda_api`
-> 确认类名、方法名和参数（类参数名是 `className`，不是 `class`）。
+> 每个阶段都必须**真实改变工程**并把产物带到下一阶段；某一阶段失败时记录最小复现，然后评估能否继续
+> （例如布线失败仍可继续导出，但报告里该阶段记 FAIL）。
 
-### 6.1 eda_context
+### P0 开工：环境确认与建工程
 
-| 断言 |
-|---|
-| 返回 `edaVersion`、`runtime`、`capabilities`；桌面版 `runtime=desktop`、`isClient=true`，浏览器版 `runtime=browser`、`capabilities.systemApi=false` |
+**用到**：`eda_context`、`eda_project get_status / list_projects / create_project / open_project`、
+`eda_call`（版本查询 + 负例）、`eda_script`（环境探测 + 抛错 + 返回 Blob/File）。
 
-### 6.2 eda_project
+1. `eda_context` 记录环境。
+2. `eda_project create_project`：`name: "Gateway-Test-<年月日>"`（可加 `projectName`、`description`），
+   `withBoard` 用默认 true。**不要传 `fileFormat`**：在线模式与浏览器版的工程存云端，不支持选择工程文件格式；
+   离线 / 半离线客户端才可按需传 `eprj3` / `eprj2`。断言返回的 `project.uuid` 非空，`board.schematicUuid` /
+   `board.pcbUuid` / `board.pageUuid` 非空；若返回 `UNSUPPORTED_IN_VERSION`，记 SKIP 并请用户手工建空工程（报告注明人工介入）。
+3. `eda_project get_status`：确认当前工程就是刚创建的工程；`list_projects` 能在列表里找到它；
+   `open_project` 再打开一次（验证切换接口）。
+4. `eda_api` + `eda_call`：调 `sys_Environment.getEditorCurrentVersion`；再分别用不存在的类、存在类+不存在方法，
+   确认返回 `CLASS_NOT_FOUND` / `METHOD_NOT_FOUND`。
+5. `eda_script`：`return eda.sys_Environment.isClient()`；写一个 `throw new Error('boom')` 确认返回
+   `SCRIPT_ERROR` 且带脚本行号；返回一个 Blob/File 确认得到摘要而非崩溃。
 
-| 动作 | 参数要点 | 通过断言 |
+**验收**：环境信息齐全；工程由工具创建成功且带原理图页与 PCB；三类错误码符合预期。
+
+### P1 选型与建库
+
+**用到**：`eda_library` 全部 15 个 action、`eda_api`。
+
+1. `list_libraries` 取系统库与个人库 uuid。
+2. `search_devices`：系统库搜 LDO（`scope:"system"`）、`scope:"personal"` 各一次；`batch_search_devices`
+   多关键词（如 `["AMS1117","0603","0805"]`）一次查；`search_footprints` 搜 `0603` / `SOT-23-5`；
+   `search_models3d` 搜一个器件。
+3. 选型：确定 U1、C1、C2、R1、LED1 的库器件。对选中的器件 `get_source` 看源码。
+4. 把需要编辑的系统器件 `copy_entry` 到个人库；对副本 `modify_entry` 改描述、`update_source` 回写相同内容。
+5. 若需要自建器件：`create_symbol` / `create_footprint` / `create_device`，再用 `bind_footprint` 绑定；
+   有 3D 模型时 `bind_model3d`。最后 `render_entry` 出图确认外观。
+6. 用 `eda_api` 查所用库接口签名（`className` / `className+methodName` 各一次），确认参数与本文一致。
+
+**验收**：至少 5 个可用器件（含封装），并给出选型表（位号、型号、库、uuid、封装）；个人库里能看到
+复制或自建的条目；`render_entry` 有图。
+
+### P2 原理图设计（工程 0→1 的第一步）
+
+**用到**：`eda_project open_page`、`eda_schematic get_snapshot / place_component / move_components / add_wires /
+add_net_label / add_net_flag / set_page_size / set_designator / delete_primitives`。
+
+1. `open_page` 打开 `create_project` 返回的 `board.pageUuid`（按 name 或 uuid；名称以 `get_status` 的 pages 为准），
+   `set_page_size` 设 A3 或 A4。
+2. `place_component` 放置全部器件（A4 画布约 1170×825，单位 10mil，器件分散摆放）。
+3. `move_components` 调整一次位置（验证移动接口）。
+4. `add_wires` 连接：U1.VIN–C1、U1.VOUT–C2、U1.GND–C1/C2.GND、R1–LED1 等；水平/垂直走线，端点落在引脚上。
+5. `add_net_label` 给网络命名（`VIN`、`3V3`、`LED_A`）；`add_net_flag` 放电源（VIN/3V3）与地（GND）标志。
+6. `set_designator` 确认/设置位号（U1、C1、C2、R1、LED1）。
+7. 故意画一条多余的线再 `delete_primitives` 删掉（验证删除）。
+8. `get_snapshot` 复核器件与引脚。
+
+**验收**：器件齐全、位号唯一、四个网络都有标签、所有引脚都有连接（或由同名网络标签连接）；
+`get_snapshot` 无缺件。
+
+### P3 原理图校验
+
+**用到**：`eda_check get_netlist / run_drc`。
+
+1. `get_netlist`（格式 `Protel2`）：确认 `VIN` / `3V3` / `GND` / `LED_A` 都存在，且每个网络 ≥2 个引脚。
+2. `run_drc`（`target:"schematic"`）：`errorCount` 必须为 0；warnings 逐条记录。
+
+**验收**：网表与设计一致；原理图 DRC 0 错误。若网表缺网络，回 P2 修正后重跑（最多两轮）。
+
+### P4 转 PCB、板框与叠层
+
+**用到**：`eda_schematic import_changes`、`eda_pcb import_changes / get_snapshot / set_outline / get_stackup /
+set_layers / set_stackup`。
+
+1. 先用 `eda_pcb import_changes` 或 `eda_schematic import_changes` 把原理图变更同步到 PCB（按文档建议的方向，
+   以工具描述为准），确认 PCB 出现全部位号。
+2. `get_snapshot`：核对器件数与原理图一致，记录 `outlineIds`、`counts`。
+3. `set_outline` 画 30×20 mm 矩形；再以 `replaceExisting: true` 重画 32×22 mm（验证 `deletedIds`）。
+4. `get_stackup` 读层叠；`set_layers` 设 2 层；`set_stackup` 设板厚 1.6 mm（若签名不同按 `eda_api` 结果调用）。
+
+**验收**：PCB 器件与原理图一一对应；板框唯一且尺寸正确；2 层；`set_outline` 返回的 `deletedIds`
+与替换前 `outlineIds` 一致。
+
+### P5 布局、布线、覆铜
+
+**用到**：`eda_pcb place_component / move_components / route_tracks / start_auto_route / add_vias / add_pour /
+add_fill / set_designator / delete_primitives / commit_command_group`、`eda_api`、`eda_call`。
+
+1. `move_components` 把器件摆到合理位置（电源输入在左、输出在右，LED 在板边）。
+2. `place_component` 放一个测试点/额外无源器件作为探测点（不需要时可在本阶段末尾删除，顺便验证删除）。
+3. 手动布线：先用 `eda_api` 查 PCB 焊盘/网络接口，用 `eda_call` 读焊盘坐标，再用 `route_tracks`
+   显式连一条网络（如 R1→LED1）。拿不到焊盘坐标时跳过手动布线，全部交给自动布线，并把 `route_tracks`
+   记为 SKIP 并说明原因。
+4. `start_auto_route`（不传 optimization）：必须返回 `engineUsed=1`；`trackCount` 应 >0；若为 0 必须带
+   `AUTO_ROUTE_NO_TRACKS`，此时调整布局/板框后重试一次。
+5. `add_vias`：在电源网络上放 ≥1 个过孔。
+6. `add_pour`：GND 网络覆铜，多边形取板框内缩 0.5 mm。
+7. `add_fill`：放一块静态铜（可放在板边测试区）。
+8. `set_designator`：调整位号文字位置，避免遮挡。
+9. `delete_primitives`：删除步骤 2 的测试器件或一条多余线（用 `primitiveId`）。
+10. `commit_command_group`：若任一写操作返回 `recoveredGroup`，用它显式提交一次；没有遗留组时调用一次，
+    确认返回明确错误而不是伪成功（记录为预期行为）。
+
+**验收**：所有器件已布局；`start_auto_route` 完成且 `trackCount>0`；GND 覆铜存在；无遗留命令组（后续写操作不报
+`CONFLICT`）。
+
+### P6 设计校验与可视化
+
+**用到**：`eda_check run_drc / get_unrouted`、`eda_pcb get_snapshot`、`eda_view take_screenshot /
+take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_selected`。
+
+1. `get_snapshot`：每个组件 `primitiveId` 非空；`outlineIds` 唯一；`counts` 含铺铜/导线/过孔。
+2. `run_drc`（`target:"pcb"`）：`errorCount` 必须为 0；记录 violations 结构与 warning 数。
+3. `get_unrouted`：`unroutedCount` 必须为 0；不为 0 则回 P5 补线（最多两轮）。
+4. `take_screenshot`（2D）、`take_screenshot_3d`（PCB 激活）、`render_page`（原理图）。
+5. `zoom_to_all`、`zoom_to_region`（显式区域）、`zoom_to_selected`（先选中一个对象；没有选中时记录实际返回）。
+
+**验收**：PCB DRC 0 错误、未布线 0；三张图落盘（浏览器版为 base64，保存到输出目录）。
+
+### P7 制造输出
+
+**用到**：`eda_export export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist / save_file`。
+
+1. 依次导出 BOM、Gerber、坐标文件、STEP、PDF、网表到输出目录，**逐个确认文件存在且大小 >0**。
+2. `save_file`：用 `className` / `method` 再调一次返回文件的接口（如 PCB 制造数据接口）落盘，验证通用兜底。
+3. 交叉核对：BOM 位号集合 = PCB 快照位号集合；坐标文件位号数一致；Gerber 至少含顶层/底层/丝印/钻孔。
+
+**验收**：6 类文件齐全非空；BOM 与 PCB 位号一致；坐标文件可读。
+
+### P8 下单与任务回查
+
+**用到**：`eda_order` 全部 5 个 action、`eda_task`。
+
+1. `order_pcb`、`order_smt`、`order_components`、`order_layout`、`order_shell3d`：取回 URL 即可；
+   **不得自动打开浏览器、不得提交订单**。缺少必要参数时确认返回 `INVALID_PARAM`。
+2. `eda_task`：用 P0 中某个失败调用返回的 `taskId` 查一次；再用不存在的 id 查一次，确认返回
+   `state:'unknown'` 而不抛异常。
+
+**验收**：5 个 URL；任务状态可查；没有任何外部下单动作。
+
+### P9 收尾
+
+**用到**：`eda_project save_document / close_document`、`eda_pcb get_snapshot`（终检）。
+
+1. `save_document` 保存原理图与 PCB；保存后再取一次快照确认内容仍在。
+2. `close_document` 关闭测试中打开的临时文档（保留工程本身，按用户要求处理）。
+3. 生成报告（第 8 节），清理输出目录中的过程文件（报告与最终交付物保留）。
+
+**验收**：工程保存成功；报告齐全。
+
+## 6. 工程级验收标准（缺一不可）
+
+| # | 标准 | 证据 |
 |---|---|---|
-| get_status | — | 返回工程 name/uuid 与当前文档信息 |
-| list_projects | — | 返回数组 |
-| open_project | 测试工程路径或名称 | 成功；`get_status` 能反映 |
-| open_page | 图页名称 | 返回 `tabId` |
-| save_document | — | 成功；再次 `get_status` 正常 |
-| close_document | 非当前文档的 `tabId` | 成功 |
+| A1 | 网表含 `VIN` / `3V3` / `GND` / `LED_A`，每个网络 ≥2 引脚 | `get_netlist` 片段 |
+| A2 | 原理图 DRC `errorCount=0` | `run_drc` 摘要 |
+| A3 | PCB 位号集合与原理图一致，无重复/幽灵器件 | 两次 `get_snapshot` 对照 |
+| A4 | PCB `unroutedCount=0` 且 `trackCount>0` | `get_unrouted` / 自动布线返回 |
+| A5 | PCB DRC `errorCount=0` | `run_drc` 摘要 |
+| A6 | GND 覆铜存在 | 快照 `counts.pours` |
+| A7 | BOM / Gerber / 坐标 / STEP / PDF / 网表 六类文件非空 | 文件清单与字节数 |
+| A8 | 2D 截图、3D 截图、原理图渲染图各 ≥1 张 | 文件清单 |
+| A9 | 5 个下单 URL 返回，未自动打开/提交 | 返回值 |
 
-### 6.3 eda_api
+## 7. 覆盖率要求（13 工具 / 69 action）
 
-| 用例 | 断言 |
-|---|---|
-| `query: "pcb_Drc"` | 返回非空结果列表 |
-| `className: "PCB_Document"` | 返回方法列表 |
-| `className + methodName: "beginCommandGroup"` | 返回签名/参数说明 |
-| 不存在的类 | 明确「不存在」，不得空成功 |
+所有 action 都必须在上面阶段里被**真实用于推进工程**，不允许为了凑覆盖调用无意义参数。执行时逐项打勾：
 
-### 6.4 eda_library（15 个 action）
-
-| 动作 | 参数要点 | 通过断言 |
+| 工具 | action | 阶段 |
 |---|---|---|
-| list_libraries | — | 返回系统库 + 个人库，含 uuid |
-| search_devices | `query:"BZ", scope:"system", limit:10` | `devices` 非空；每条 `uuid`/`name` 非空，`supplierId` 非空 |
-| search_devices | `scope:"personal"` | 与 system 结构一致（`devices` 数组，字段同名） |
-| batch_search_devices | `queries:["0603","BZ"]` | 返回 `groups`，每组 `wd` 与输入对应（要求 v4.1.103+，否则 SKIP） |
-| search_footprints | `query:"0603", scope:"system"` | 数组非空，字段含 `uuid`/`name` |
-| search_models3d | `query:"0603"` | 结构与 footprints 一致 |
-| create_device | 个人库建测试器件 | 返回 uuid；`search_devices scope:"personal"` 能搜到 |
-| create_footprint | 同上 | 返回 uuid |
-| create_symbol | 同上 | 返回 uuid |
-| bind_footprint | 测试器件 + 新建 footprint | 成功；`get_source` 能反映绑定 |
-| bind_model3d | 测试器件 + 3D 模型 | 成功，或明确 SKIP（无可用 3D 模型库） |
-| copy_entry | 系统库器件 → 个人库 | 成功，返回新 uuid |
-| get_source | 测试器件 | 返回源码文本 |
-| update_source | 回写相同内容 | 成功且结构不坏 |
-| modify_entry | 改描述等非破坏字段 | 成功 |
-| render_entry | 测试器件 | 返回图片（桌面落盘 / 浏览器 base64） |
+| eda_context | — | P0 |
+| eda_project | create_project | P0 |
+| eda_project | get_status / list_projects / open_project | P0 |
+| eda_project | open_page | P2 |
+| eda_project | save_document / close_document | P9 |
+| eda_api | query / className / className+methodName / 负例 | P1、P5 |
+| eda_library | list_libraries、search_devices（system / personal）、batch_search_devices、search_footprints、search_models3d | P1 |
+| eda_library | create_symbol、create_footprint、create_device、bind_footprint、bind_model3d | P1 |
+| eda_library | copy_entry、get_source、update_source、modify_entry、render_entry | P1 |
+| eda_call | 版本查询、焊盘坐标读取、两个负例 | P0、P5 |
+| eda_script | 环境探测、抛错（行号）、返回 Blob/File | P0 |
+| eda_pcb | get_snapshot | P4、P6 |
+| eda_pcb | import_changes、set_outline（含 replaceExisting）、get_stackup、set_layers、set_stackup | P4 |
+| eda_pcb | place_component、move_components、route_tracks、start_auto_route、add_vias、add_pour、add_fill、set_designator、delete_primitives、commit_command_group | P5 |
+| eda_schematic | get_snapshot、place_component、move_components、add_wires、add_net_label、add_net_flag、set_page_size、set_designator、delete_primitives、import_changes | P2、P4 |
+| eda_check | get_netlist / run_drc（schematic） | P3 |
+| eda_check | run_drc（pcb）/ get_unrouted | P6 |
+| eda_export | export_bom / export_gerber / export_pick_place / export_step / export_pdf / export_netlist / save_file | P7 |
+| eda_task | 已知 taskId / 不存在 id | P8 |
+| eda_view | take_screenshot / take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_selected | P6 |
+| eda_order | order_pcb / order_smt / order_components / order_layout / order_shell3d | P8 |
 
-### 6.5 eda_call
-
-| 用例 | 断言 |
-|---|---|
-| `className:'sys_Environment', methodName:'getEditorCurrentVersion'` | 桌面版返回版本字符串；浏览器版返回 `API_UNAVAILABLE_IN_BROWSER` |
-| 不存在的类 | `CLASS_NOT_FOUND` |
-| 存在类 + 不存在方法 | `METHOD_NOT_FOUND` |
-
-### 6.6 eda_script
-
-| 用例 | 断言 |
-|---|---|
-| `return eda.sys_Environment.isClient()` | 返回布尔值 |
-| 抛错脚本（`throw new Error('boom')`） | 返回 `SCRIPT_ERROR`，message 内含 `line N:M` |
-| 返回 Blob / File | 返回摘要，不崩溃 |
-
-### 6.7 eda_pcb（16 个 action）
-
-| 动作 | 参数要点 | 通过断言 |
-|---|---|---|
-| get_snapshot | — | 每个组件 `primitiveId` 非空；`outlineIds` 为数组 |
-| set_outline | 矩形 x/y/w/h 或点列 | 成功；`get_snapshot.outlineIds` 增加 |
-| set_outline | `replaceExisting:true` | 返回 `deletedIds`，旧 id 全部被删 |
-| place_component | 库器件 uuid + 坐标 | 成功；快照出现该位号 |
-| move_components | 位号 + 新坐标 | 成功；有覆铜时 `copperRebuilt` 为 true |
-| route_tracks | 两点 + 层 + 线宽 | 成功；返回 `primitiveId` |
-| start_auto_route | 不传 optimization | `engineUsed=1`；有网络时 `trackCount>0`；若为 0 必须带 `AUTO_ROUTE_NO_TRACKS` |
-| start_auto_route | `optimization:2` | 允许 0 导线，但必须自动重试（返回值含 `attempts`） |
-| add_vias | 坐标 + 层 | 成功 |
-| add_pour | 多边形点列 + 网络 | 成功；`counts.pours` 增加 |
-| add_fill | 同上静态铜 | 成功；`counts.fills` 增加 |
-| get_stackup | — | 返回层叠结构 |
-| set_layers | 2 / 4 层 | 成功；`get_stackup` 反映 |
-| set_stackup | 层叠参数 | 成功或 SKIP（版本门槛） |
-| set_designator | 位号 + x/y/旋转 | 成功 |
-| delete_primitives | 用 `primitiveId` 删除测试导线 | 成功；快照计数减少 |
-| import_changes | 原理图→PCB | 成功；重复位号有告警 |
-| commit_command_group | 传已知 groupId | 成功；无遗留组时返回明确错误，不得伪成功 |
-
-### 6.8 eda_schematic（10 个 action）
-
-| 动作 | 参数要点 | 通过断言 |
-|---|---|---|
-| get_snapshot | — | 返回器件与引脚几何 |
-| place_component | 库器件 uuid | 成功；快照出现位号 |
-| move_components | 位号 + 坐标 | 成功 |
-| add_wires | 水平/垂直线段，端点落在引脚 | 成功；返回导线 id |
-| add_net_label | 名称 + 坐标 | 成功 |
-| add_net_flag | 电源/地标志 | 成功 |
-| set_page_size | `A3` / `A4` | 成功 |
-| set_designator | 改名 + 位号文字位置 | 成功；重名被拒 |
-| delete_primitives | 删除测试导线 | 成功 |
-| import_changes | PCB→原理图 | 成功 |
-
-### 6.9 eda_check（3 个 action）
-
-| 动作 | 参数要点 | 通过断言 |
-|---|---|---|
-| get_netlist | 原理图页激活 | 返回网表文本；超长截断并提示用 `eda_export export_netlist` 导出全文 |
-| run_drc | `target:'schematic'` | 返回 `errorCount` / `warningCount` / `violations`，且 violations 含 `type` / `code` / `message` / `primitiveIds` |
-| run_drc | `target:'pcb'` | 同上；移动/删除后不得出现大量误报（工具应自动重建覆铜） |
-| get_unrouted | PCB 激活 | 返回 `unroutedCount` 与列表 |
-
-### 6.10 eda_export（6 个预设 + save_file）
-
-| 动作 | 断言 |
-|---|---|
-| export_bom | 桌面：路径文件存在且 >0 字节（UTF-16 LE + TSV）；浏览器：返回 base64 |
-| export_gerber | 同上 |
-| export_pick_place | 同上 |
-| export_step | 同上 |
-| export_pdf | 同上 |
-| export_netlist | 返回网表文件/文本 |
-| save_file | 传 `path` 直写；已存在时报错，`overwrite:true` 成功 |
-
-### 6.11 eda_task
-
-| 用例 | 断言 |
-|---|---|
-| 用失败/超时任务的 `taskId` 查询 | 返回 `state` 与 `result` |
-| 不存在的 id | 返回 `state:'unknown'`，不抛异常 |
-
-### 6.12 eda_view（6 个 action）
-
-| 动作 | 断言 |
-|---|---|
-| take_screenshot | 桌面落盘成功；浏览器返回 base64 |
-| take_screenshot_3d | PCB 激活时成功；未激活报 `DOC_TYPE_MISMATCH`；预览页按 `keepPreview` 关闭 |
-| render_page | 指定/当前图页渲染出 png 或 svg |
-| zoom_to_all | 返回 `zoomed:true` |
-| zoom_to_region | 显式 x1/y1/x2/y2 成功；缺参报 `INVALID_PARAM` |
-| zoom_to_selected | 有选中对象时成功 |
-
-### 6.13 eda_order（5 个 action）
-
-| 动作 | 断言 |
-|---|---|
-| order_pcb / order_smt / order_components / order_layout / order_shell3d | 默认只返回 URL；**不得自动打开浏览器或提交订单**；缺必要参数报 `INVALID_PARAM` |
-
-## 7. 重点断言（必须单独成组记录）
-
-1. `search_devices(query:"BZ", scope:"system", limit:10)` 返回 ≥1 条，`uuid` / `name` / `supplierId` 非空。
-2. `search_devices(scope:"personal")` 与 `search_footprints(scope:"system", query:"0603")` 结构一致。
-3. `start_auto_route` 不传参数时按 `optimization 1` 执行；0 导线必须带 `AUTO_ROUTE_NO_TRACKS`，不得静默成功。
-4. 连续两次 PCB 写操作不得出现 `CONFLICT ... apigroup`；若出现遗留命令组，下一次写操作应返回 `recoveredGroup`。
-5. `set_outline(replaceExisting:true)` 的 `deletedIds` 与替换前的 `outlineIds` 一致。
-6. `get_snapshot.components[*].primitiveId` 非空，且能直接用于 `delete_primitives`。
-7. `import_changes` 遇到重复/幽灵位号时给出告警。
-8. `eda_script` 抛错返回 `SCRIPT_ERROR` 且带脚本行号。
+若某个 action 因版本或运行时无法执行，在报告里记 SKIP + 门槛；覆盖率不得用「调用一次空参数」来补齐。
 
 ## 8. 报告要求（必须产出）
 
 ### 8.1 输出
 
 - 文件：`<调用者指定目录>/tool-test-report-<YYYYMMDD-HHmm>.md`，结构照抄 8.3。
-- 未执行的项目不要删除，标记 BLOCKED 并写明原因。
-- 失败用例必须附**最小复现**：工具名 + 参数 JSON + 实际返回片段（截断到 500 字符内）。
+- 未完成的项目不要删除，标 BLOCKED/SKIP 并写明原因。
+- 失败项必须附最小复现：工具名 + 参数 JSON + 实际返回片段（≤500 字符）。
 
 ### 8.2 必填内容
 
 1. 环境（EDA 版本、runtime、扩展版本、桥接版本与端口）；
-2. 汇总统计：用例总数 / PASS / FAIL / SKIP / BLOCKED 与通过率；
-3. 失败明细：工具、动作、实际返回、期望、复现参数、初步定位；
-4. 第 7 节重点断言逐条结果；
-5. 版本门槛清单（哪些 action 因版本/运行时被 SKIP）；
-6. 结论：是否可发布、阻塞项、建议。
+2. **工程交付摘要**：板框尺寸、层数、器件表、网络表、DRC/未布线结果、输出文件清单；
+3. 阶段结果 P0–P9：PASS/FAIL + 一句话证据；
+4. 覆盖率矩阵：69 个 action 的使用情况与阶段；
+5. 失败明细与 8 条重点断言（第 9 节）；
+6. 版本门槛清单；
+7. 结论：工具是否可交付、阻塞项、建议。
 
 ### 8.3 报告模板（照抄填写）
 
 ```markdown
-# MCP 工具测试报告
+# MCP 工具验收报告：电源指示灯板从 0 到 1
 
 ## 0. 基本信息
 
@@ -285,34 +322,60 @@ warnings 不是失败，但必须记录。
 | 桥接版本 / 端口 | |
 | EDA 版本（eda_context.edaVersion） | |
 | 运行环境（desktop / browser） | |
-| 测试工程 | |
+| 测试工程 | Gateway-Test-PSU |
 | 报告结论 | 通过 / 有条件通过 / 不通过 |
 
-## 1. 汇总
+## 1. 工程交付摘要
 
-| 总数 | PASS | FAIL | SKIP | BLOCKED | 通过率（PASS /（总数−BLOCKED）） |
-|---|---|---|---|---|---|
-| 85 | | | | | |
+| 项 | 结果 |
+|---|---|
+| 板框 | 32×22 mm（由 30×20 重画） |
+| 层数 / 板厚 | 2 层 / 1.6 mm |
+| 器件数 | |
+| 网络 | VIN / 3V3 / GND / LED_A |
+| 原理图 DRC | errorCount= / warningCount= |
+| PCB DRC | errorCount= / warningCount= |
+| 未布线 | unroutedCount= |
+| 覆铜 | pours= |
+| 导出文件 | BOM / Gerber / 坐标 / STEP / PDF / 网表（附路径与字节数） |
+| 截图 | 2D / 3D / 原理图渲染（附路径） |
 
-## 2. 分工具结果
+### 器件表
 
-| 工具 | 用例数 | PASS | FAIL | SKIP | BLOCKED | 备注 |
-|---|---|---|---|---|---|---|
-| eda_context | 1 | | | | | |
-| eda_project | 6 | | | | | |
-| eda_api | 4 | | | | | |
-| eda_library | 16 | | | | | |
-| eda_call | 3 | | | | | |
-| eda_script | 3 | | | | | |
-| eda_pcb | 18 | | | | | |
-| eda_schematic | 10 | | | | | |
-| eda_check | 4 | | | | | |
-| eda_export | 7 | | | | | |
-| eda_task | 2 | | | | | |
-| eda_view | 6 | | | | | |
-| eda_order | 5 | | | | | |
+| 位号 | 型号 | 来源（系统库/个人库/自建） | uuid | 封装 |
+|---|---|---|---|---|
+| | | | | |
 
-## 3. 失败明细
+### 网络表
+
+| 网络 | 引脚数 | 关键连接 |
+|---|---|---|
+| | | |
+
+## 2. 阶段结果
+
+| 阶段 | 结论 | 证据 |
+|---|---|---|
+| P0 环境确认 | | |
+| P1 选型建库 | | |
+| P2 原理图设计 | | |
+| P3 原理图校验 | | |
+| P4 转 PCB / 板框 / 叠层 | | |
+| P5 布局布线覆铜 | | |
+| P6 设计校验与可视化 | | |
+| P7 制造输出 | | |
+| P8 下单与任务回查 | | |
+| P9 收尾 | | |
+
+## 3. 覆盖率矩阵（69 action）
+
+| 工具 | action | 阶段 | 结论 | 证据 |
+|---|---|---|---|---|
+| eda_pcb | start_auto_route | P5 | | trackCount= |
+
+> 逐行填满；SKIP 必须写门槛，FAIL 必须指向第 4 节编号。
+
+## 4. 失败明细
 
 ### F-01 <工具 / 动作>
 
@@ -325,7 +388,7 @@ warnings 不是失败，但必须记录。
 - 初步定位：
 - 严重级别：P0 / P1 / P2
 
-## 4. 重点断言（§7）
+## 5. 重点断言（第 9 节）
 
 | # | 断言 | 结论 | 证据 |
 |---|---|---|---|
@@ -338,54 +401,74 @@ warnings 不是失败，但必须记录。
 | 7 | import_changes 重复位号告警 | | |
 | 8 | eda_script 报错带行号 | | |
 
-## 5. 版本门槛清单
+## 6. 版本门槛清单
 
 | 工具 / 动作 | 要求版本或运行时 | 实际环境 | 结论 |
 |---|---|---|---|
 | | | | |
 
-## 6. 清理确认
+## 7. 清理确认
 
-- [ ] 测试文档已关闭
-- [ ] 测试工程已恢复到测试前状态（或已按用户要求删除）
-- [ ] 导出文件与截图已清理
-- [ ] 报告已保存
+- [ ] 工程已保存
+- [ ] 临时文档已关闭
+- [ ] 过程文件已清理（报告与交付物保留）
+- [ ] 个人库测试条目已按用户要求处理
 
-## 7. 结论与建议
+## 8. 结论与建议
 
-- 是否可发布：
+- 工具是否可交付：
 - 阻塞项：
 - 建议修复顺序：
 ```
 
-## 9. 清理
+## 9. 重点断言（必须单独成组记录）
 
-1. 关闭测试过程中打开的文档；
-2. 按用户要求处理测试工程（默认保留，便于用户复查；用户要求删除时再删除）；
-3. 删除导出文件与截图（报告除外）。
+1. `search_devices(query:"BZ", scope:"system", limit:10)` 返回 ≥1 条，`uuid` / `name` / `supplierId` 非空。
+2. `search_devices(scope:"personal")` 与 `search_footprints(scope:"system", query:"0603")` 结构一致。
+3. `start_auto_route` 不传参数时按 `optimization 1` 执行；0 导线必须带 `AUTO_ROUTE_NO_TRACKS`，不得静默成功。
+4. 连续两次 PCB 写操作不得出现 `CONFLICT ... apigroup`；若出现遗留命令组，下一次写操作应返回 `recoveredGroup`。
+5. `set_outline(replaceExisting:true)` 的 `deletedIds` 与替换前的 `outlineIds` 一致。
+6. `get_snapshot.components[*].primitiveId` 非空，且能直接用于 `delete_primitives`。
+7. `import_changes` 遇到重复/幽灵位号时给出告警。
+8. `eda_script` 抛错返回 `SCRIPT_ERROR` 且带脚本行号。
 
-## 10. 禁止事项
+## 10. 只用手工界面才能完成的操作
 
-- 禁止在用户正式工程上执行写操作；拿不准时先问。
-- 禁止修改或删除系统库条目。
-- 禁止自动提交下单（`eda_order` 只允许取 URL）。
+如果遇到工具确实做不到的步骤（例如创建工程本身、放置 EDA 内置的特殊对象），按以下方式处理：
+
+1. 优先寻找工具内的替代做法（库器件、`eda_script` 兜底）；
+2. 仍做不到时，记录为工具的**能力缺口**（FAIL 或 SKIP 并在报告里写明需要什么接口），
+   再请用户手工补这一步，并注明「人工介入」；
+3. 不得因为人工介入就把相关工具标成 PASS。
+
+## 11. 清理
+
+1. 保存并关闭测试文档；
+2. 测试工程默认保留供用户复查；用户要求删除时再删；
+3. 删除过程文件与中间截图（报告与最终交付物保留）。
+
+## 12. 禁止事项
+
+- 禁止在用户正式工程上做写操作；当前不是测试工程就先问用户。
+- 禁止修改/删除系统库条目。
+- 禁止自动提交下单（`eda_order` 只取 URL）。
 - 写操作失败或超时后禁止盲目重试：先 `eda_task` 查任务状态，避免重复导入、重复铺铜。
-- 禁止把 `ok:true` 当通过——必须校验字段。
+- 禁止把 `ok:true` 当通过——必须校验字段与工程产物。
 - 禁止修改扩展、桥接服务的文件或配置，禁止自行重启/重装服务。
 
-## 附录 A：连接自查（测试开始前）
+## 附录 A：连接自查
 
-1. `tools/list` 能看到 13 个 `eda_*` 工具（看不到说明 MCP 没接上，找用户）。
-2. 调 `eda_context`：返回版本与 runtime → 已连通；返回 `EDA_NOT_CONNECTED` → 按第 2 节让用户检查。
-3. 若用户使用 stdio 方式接入，桥接进程可能由 MCP 客户端自动拉起；`EDA_NOT_CONNECTED` 仍然只说明
-   **EDA 扩展**没连上，与 MCP 进程是否运行是两件事。
+1. `tools/list` 能看到 13 个 `eda_*` 工具；看不到说明 MCP 没接上，找用户。
+2. 调 `eda_context`：返回版本与 runtime → 已连通；`EDA_NOT_CONNECTED` → 按第 2 节让用户检查。
+3. stdio 接入时桥接进程可能由 MCP 客户端自动拉起；`EDA_NOT_CONNECTED` 只说明 **EDA 扩展**没连上，
+   与 MCP 进程是否运行是两件事。
 
 ## 附录 B：术语
 
 | 术语 | 含义 |
 |---|---|
 | runtime=desktop | 桌面客户端，可用 `sys_*` 系统接口（文件读写等） |
-| runtime=browser | 浏览器版，没有系统级接口；文件内容以 base64 / blobs 返回，由 Agent 自己写盘 |
+| runtime=browser | 浏览器版，无系统级接口；文件以 base64 / blobs 返回，由 Agent 自己写盘 |
 | `tabId` | 编辑器文档页标识，`eda_project open_page` / `get_status` 返回 |
 | `primitiveId` | 图元唯一 id，删除/移动时用来精确定位 |
 | blobs | 结果超过 256KB 时桥接把完整 JSON 写入本地文件，工具返回 `path` 供读取 |

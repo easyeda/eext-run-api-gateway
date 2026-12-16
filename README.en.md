@@ -188,7 +188,7 @@ The settings page generates ready-to-copy JSON.
 | Tool | Purpose |
 |---|---|
 | `eda_context` | Runtime environment: runtime (desktop/browser), EDA version, capabilities, canvas selection (first call of every task) |
-| `eda_project` | Project domain: `get_status` / `list_projects` / `open_project` / `open_page` (returns tabId) / `save_document` / `close_document` |
+| `eda_project` | Project domain: `get_status` / `list_projects` / `create_project` (create a project from scratch; by default also one Board with a linked schematic page + PCB) / `open_project` / `open_page` (returns tabId) / `save_document` / `close_document` |
 | `eda_api` | Query the API docs: `query` keyword search; `className` / `methodName` progressive signatures (before fallback calls) |
 | `eda_library` | Library: `list_libraries` / `search_devices` (lcsc supported; results carry supplierId / symbol / footprint) / `batch_search_devices` (several keywords in one call, v4.1.103+) / `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol` (incl. wizard geometry) / `get_source` / `update_source` / `modify_entry` / `render_entry` |
 | `eda_call` | Single low-level call (fallback; confirm the API first) |

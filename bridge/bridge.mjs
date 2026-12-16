@@ -794,13 +794,17 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'eda_project',
-		description: 'Project-domain operations: get_status returns the current project / open documents / page list / Board association; list_projects lists projects across teams; open_project opens a project; open_page opens a page (returns tabId); save_document saves the active document; close_document closes it (waits for persist first).',
+		description: 'Project-domain operations: get_status returns the current project / open documents / page list / Board association; list_projects lists projects across teams; create_project creates a project from scratch (name required; withBoard true by default also creates one Board with a linked schematic page + PCB, since a new project starts with no documents); open_project opens a project; open_page opens a page (returns tabId); save_document saves the active document; close_document closes it (waits for persist first).',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				action: actionEnum(['get_status', 'list_projects', 'open_project', 'open_page', 'save_document', 'close_document']),
+				action: actionEnum(['get_status', 'list_projects', 'create_project', 'open_project', 'open_page', 'save_document', 'close_document']),
 				scope: { type: 'string', enum: ['current', 'all'], description: 'list: defaults to the current team; all iterates every team' },
-				name: { type: 'string', description: 'open / open_page: project or page name' },
+				name: { type: 'string', description: 'create_project: project friendly name (spaces / Chinese allowed); open / open_page: project or page name' },
+				projectName: { type: 'string', description: 'create_project: project name (letters, digits, hyphen only; must be unique; generated from the friendly name when omitted)' },
+				description: { type: 'string', description: 'create_project: project description' },
+				fileFormat: { type: 'string', enum: ['eprj3', 'eprj2'], description: 'create_project: project file format (half-offline / offline clients only; online mode and the browser edition store projects in the cloud and ignore it, with a warning; defaults to the client setting)' },
+				withBoard: { type: 'boolean', description: 'create_project: also create one Board with a linked schematic page + PCB, default true (a fresh project has no documents)' },
 				uuid: { type: 'string', description: 'Target project or page by UUID directly' },
 				page: { type: 'string', description: 'open_page: page name (schematic page or PCB)' },
 			},

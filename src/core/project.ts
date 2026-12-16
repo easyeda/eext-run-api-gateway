@@ -6,6 +6,22 @@
 import type { ToolCtx } from './tool-kit';
 import { callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, poll, sleep, ToolError } from './tool-kit';
 
+/**
+ * 在线模式判断：在线工程的存储与文件格式由云端决定，不支持选本地工程文件格式。
+ * 浏览器版没有 isOnlineMode，按「非客户端」视为在线。
+ */
+function isOnlineMode(eda: any): boolean {
+	try {
+		if (typeof eda.sys_Environment?.isOnlineMode === 'function') {
+			return !!eda.sys_Environment.isOnlineMode();
+		}
+		return !(typeof eda.sys_Environment?.isClient === 'function' && eda.sys_Environment.isClient());
+	}
+	catch {
+		return false;
+	}
+}
+
 /** 按名称 / UUID 在团队里找工程；找不到返回 null */
 async function findProject(ctx: ToolCtx, nameOrUuid: string): Promise<any> {
 	const { eda } = ctx;
@@ -96,6 +112,144 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			}
 			return ok(action, { projects });
+		}
+		case 'create_project': {
+			if (!has(eda, 'dmt_Project', 'createProject')) {
+				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks dmt_Project.createProject; create the project in the editor first, then use eda_project open_project');
+			}
+			const friendlyName = String(optionalArg(args, 'name', `Gateway-Test-${Date.now()}`));
+			const projectName = args.projectName ? String(args.projectName) : undefined;
+			const description = args.description ? String(args.description) : undefined;
+			const warnings: string[] = [];
+			let fileFormat = args.fileFormat ? String(args.fileFormat) : undefined;
+			if (fileFormat) {
+				if (fileFormat !== 'eprj3' && fileFormat !== 'eprj2') {
+					throw new ToolError('INVALID_PARAM', 'fileFormat supports only eprj3 / eprj2 (enum values, not member names)');
+				}
+				// 在线模式（含浏览器版）工程存在云端，不支持选择本地工程文件格式
+				if (isOnlineMode(eda)) {
+					warnings.push(`online mode stores projects in the cloud and does not support choosing a project file format; fileFormat "${fileFormat}" is ignored`);
+					fileFormat = undefined;
+				}
+			}
+			let uuid: any;
+			try {
+				// (friendlyName, projectName?, teamUuid?, folderUuid?, description?, collaborationMode?, fileFormat?)
+				uuid = await eda.dmt_Project.createProject(friendlyName, projectName, undefined, undefined, description, undefined, fileFormat);
+			}
+			catch (error) {
+				throw new ToolError('PROJECT_CREATE_FAILED', `createProject failed: ${String((error as any)?.message || error)}`);
+			}
+			if (!uuid) {
+				throw new ToolError('PROJECT_CREATE_FAILED', `createProject returned no uuid for "${friendlyName}" (name may already exist, or the client is offline / read-only)`);
+			}
+			// 工程树异步刷新：先 waitForReady，再回读确认
+			if (has(eda, 'dmt_Project', 'waitForReady')) {
+				try {
+					await eda.dmt_Project.waitForReady();
+				}
+				catch { /* 回读轮询兜底 */ }
+			}
+			let info: any = null;
+			await poll(ctx.host, {
+				timeoutMs: 15000,
+				intervalMs: 500,
+				fn: async () => {
+					try {
+						const current = await eda.dmt_Project.getProjectInfo(uuid);
+						if (current) {
+							info = current;
+							return { done: true, value: current };
+						}
+					}
+					catch { /* 树还没刷新 */ }
+					return { done: false };
+				},
+			}).catch(() => null);
+			if (!info) {
+				warnings.push('project created but not readable yet (the project tree is still refreshing); retry get_status / list_projects shortly');
+			}
+			// 切到新工程：createProject 不保证自动激活
+			try {
+				const current = await eda.dmt_Project.getCurrentProjectInfo();
+				if (current?.uuid !== uuid) {
+					await callMethod(eda, 'dmt_Project', 'openProject', [uuid]);
+					if (has(eda, 'dmt_Project', 'waitForReady')) {
+						try {
+							await eda.dmt_Project.waitForReady();
+						}
+						catch { /* 继续 */ }
+					}
+					await sleep(ctx.host, 800);
+				}
+			}
+			catch (error) {
+				warnings.push(`created project but failed to open it: ${String((error as any)?.message || error)}`);
+			}
+			// 新建工程不含任何文档：默认建一块 Board（自动带一对关联的原理图 / PCB）
+			let board: Record<string, any> | null = null;
+			if (optionalArg(args, 'withBoard', true)) {
+				if (!has(eda, 'dmt_Board', 'createBoard')) {
+					warnings.push('this version lacks dmt_Board.createBoard; the project has no schematic / PCB yet — create documents in the editor first');
+				}
+				else {
+					const boardName = await eda.dmt_Board.createBoard();
+					if (!boardName) {
+						throw new ToolError('BOARD_CREATE_FAILED', 'createBoard returned no board name; the project was created but has no schematic / PCB');
+					}
+					if (has(eda, 'dmt_Project', 'waitForReady')) {
+						try {
+							await eda.dmt_Project.waitForReady();
+						}
+						catch { /* 回读兜底 */ }
+					}
+					await sleep(ctx.host, 1000);
+					let schematicUuid: string | null = null;
+					let pcbUuid: string | null = null;
+					let pageUuid: string | null = null;
+					try {
+						const schematics = await eda.dmt_Schematic.getAllSchematicsInfo();
+						schematicUuid = (Array.isArray(schematics) ? schematics : []).find((item: any) => item.parentBoardName === boardName)?.uuid ?? null;
+					}
+					catch { /* 回读失败给 warning */ }
+					try {
+						const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+						pcbUuid = (Array.isArray(pcbs) ? pcbs : []).find((item: any) => item.parentBoardName === boardName)?.uuid ?? null;
+					}
+					catch { /* 同上 */ }
+					if (schematicUuid) {
+						try {
+							const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+							pageUuid = (Array.isArray(pages) ? pages : []).find((page: any) => page.parentSchematicUuid === schematicUuid)?.uuid ?? null;
+						}
+						catch { /* 同上 */ }
+						// 板子自带的原理图没有图页时补一个，保证后续画图有落点
+						if (!pageUuid && has(eda, 'dmt_Schematic', 'createSchematicPage')) {
+							try {
+								pageUuid = await eda.dmt_Schematic.createSchematicPage(schematicUuid) ?? null;
+								if (has(eda, 'dmt_Project', 'waitForReady')) {
+									try {
+										await eda.dmt_Project.waitForReady();
+									}
+									catch { /* 继续 */ }
+								}
+							}
+							catch (error) {
+								warnings.push(`could not create a schematic page for the new board: ${String((error as any)?.message || error)}`);
+							}
+						}
+					}
+					board = { name: boardName, schematicUuid, pcbUuid, pageUuid };
+					if (!schematicUuid || !pcbUuid) {
+						warnings.push(`board "${boardName}" was created but its documents could not be resolved (the project tree is still refreshing); retry get_status shortly`);
+					}
+				}
+			}
+			return ok(action, {
+				created: true,
+				project: { uuid, name: info?.name ?? projectName ?? null, friendlyName: info?.friendlyName ?? friendlyName, team: info?.teamName ?? null },
+				board,
+			}, warnings);
 		}
 		case 'open_project': {
 			const nameOrUuid = String(optionalArg(args, 'uuid', args.name));
@@ -193,7 +347,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			return ok(action, { closed: false, persistedOnly: true }, warnings);
 		}
 		default:
-			throw new ToolError('UNKNOWN_ACTION', `eda_project does not support action ${action} (get_status / list_projects / open_project / open_page / save_document / close_document)`);
+			throw new ToolError('UNKNOWN_ACTION', `eda_project does not support action ${action} (get_status / list_projects / create_project / open_project / open_page / save_document / close_document)`);
 	}
 }
 

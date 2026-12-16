@@ -44,7 +44,7 @@ description: >-
 | 工具 | 用途 |
 |---|---|
 | `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
-| `eda_project` | 工程域：get_status 当前工程 / 文档 / 图页 / Board；list_projects / open_project / open_page（返回 tabId）/ save_document / close_document |
+| `eda_project` | 工程域：get_status 当前工程 / 文档 / 图页 / Board；list_projects / create_project（从 0 建工程，默认同时建一块 Board 带关联原理图页与 PCB）/ open_project / open_page（返回 tabId）/ save_document / close_document |
 | `eda_api` | 查 API 文档：`query` 关键字检索（桥接侧直答）；className / methodName 渐进查签名（只有兜底调用前需要） |
 | `eda_library` | 库：list_libraries / search_devices（scope: system/personal/all-user/library/project，system 支持 lcsc）/ batch_search_devices（多关键词一次查，v4.1.103+，分组带 total / offset 分页）/ search_footprints / search_models3d / bind_footprint / bind_model3d / copy_entry / create_device / create_footprint / create_symbol（骨架 + 向导或文档源码几何）/ get_source / update_source / modify_entry / render_entry（**不含放置**）。器件结果字段：libraryUuid / uuid / name / description / supplierId / symbol / footprint / model3D；空结果返回 `devices: []` |
 | `eda_call` | 单次底层调用（兜底，先查 API） |

@@ -10,14 +10,14 @@
 | 工具 | 功能点 |
 |---|---|
 | `eda_context` | 一次返回：`runtime`（desktop/browser）、EDA 版本、`isClient`/`isWeb`、`privateEdition`/`edition`、`mode`、`capabilities`（systemApi/saveFile）、画布 `selection`、环境 `note`；无参数 |
-| `eda_project` | `get_status`（当前工程 / 已打开文档与激活 tabId / 图页列表 / Board 关联）、`list_projects`（多团队工程列表）、`open_project`（按名称 / UUID）、`open_page`（按名称开图页）、`save_document`、`close_document`（内置 persist 等待） |
+| `eda_project` | `get_status`（当前工程 / 已打开文档与激活 tabId / 图页列表 / Board 关联）、`list_projects`（多团队工程列表）、`create_project`（从 0 建工程，默认连建一块 Board：原理图页 + PCB）、`open_project`（按名称 / UUID）、`open_page`（按名称开图页）、`save_document`、`close_document`（内置 persist 等待） |
 | `eda_api` | `query` 关键字检索（桥接侧应答）、命名空间总览、类方法列表、方法签名 / 参数 / 枚举 / 示例 |
-| `eda_library` | `list_libraries`（可用库列表）、`search_devices`（器件，scope：system / personal / all-user / library / project，支持 lcsc）、`search_footprints`（封装搜索）、`search_models3d`（3D 模型搜索）、`bind_footprint`、`bind_model3d`（器件 / 封装）、`copy_entry`（复制到工程库等可写库）、`create_device / create_footprint / create_symbol`（骨架 + 符号 / 封装几何：标准封装走向导、异形走文档源码，贴图工作流）、`modify_entry`（名称 / 描述 / 参数等属性级）、`render_entry`（符号 / 封装渲染图，`getRenderImage`） |
+| `eda_library` | `list_libraries`（可用库列表）、`search_devices`（器件，scope：system / personal / all-user / library / project，支持 lcsc）、`batch_search_devices`（多关键词一次查，按词分组返回 total / offset 分页，v4.1.103+）、`search_footprints`（封装搜索）、`search_models3d`（3D 模型搜索）、`bind_footprint`、`bind_model3d`（器件 / 封装）、`copy_entry`（复制到工程库等可写库）、`create_device / create_footprint / create_symbol`（骨架 + 符号 / 封装几何：标准封装走向导、异形走文档源码，贴图工作流）、`get_source / update_source`（读回 / 写回库条目文档源码）、`modify_entry`（名称 / 描述 / 参数等属性级）、`render_entry`（符号 / 封装渲染图，`getRenderImage`） |
 | `eda_call` | 单次 `eda.<className>.<method>(...args)`；`intent` 审计；`toPlain` 规范化；超 256KB 走 blobs 文件 |
-| `eda_script` | 异步函数体兜底（注入 `eda`）；多步编排 / 条件分支 / 几何计算；`__blob` 摘要；超时 120s |
-| `eda_pcb` | `get_snapshot`、`set_outline`、`add_pour`（动态铜）、`add_fill`（静态铜）、`get_stackup`、`set_layers`、`set_stackup`、`place_component`（放置库器件，pcb）、`move_components`、`route_tracks`、`start_auto_route`（ULTRA_FAST）、`add_vias`、`set_designator`（位号文字位置 / 旋转）、`delete_primitives`、`import_changes`（原理图 → PCB） |
+| `eda_script` | 异步函数体兜底（注入 `eda`）；多步编排 / 条件分支 / 几何计算；`__blob` 摘要；超时 120s；抛错返回 `SCRIPT_ERROR` 并带脚本行号 |
+| `eda_pcb` | `get_snapshot`（组件平铺 `getState_*`，带 `primitiveId` / `outlineIds` / `counts`）、`set_outline`（返回 `deletedIds`）、`add_pour`（动态铜）、`add_fill`（静态铜）、`get_stackup`、`set_layers`、`set_stackup`、`place_component`（放置库器件，pcb）、`move_components`（自动重建覆铜）、`route_tracks`、`start_auto_route`（默认 `optimization: 1`；0 导线自动重试一次）、`add_vias`、`set_designator`（位号文字位置 / 旋转）、`delete_primitives`（自动重建覆铜）、`import_changes`（原理图 → PCB，重复位号告警）、`commit_command_group`（提交遗留命令组） |
 | `eda_schematic` | `get_snapshot`（含引脚）、`place_component`（放置库器件，sch）、`move_components`、`add_wires`、`add_net_label`、`add_net_flag`、`set_page_size`（A3 / A4）、`set_designator`（改名 + 位号文字 x / y / rotation）、`delete_primitives`、`import_changes`（PCB → 原理图） |
-| `eda_check` | `get_netlist`（含 `expect` 逐引脚比对）、`run_drc`（schematic / pcb）、`get_unrouted` |
+| `eda_check` | `get_netlist`（原始网表；`expect` 原样回传由 Agent 核对）、`run_drc`（schematic / pcb，结构化 violations）、`get_unrouted` |
 | `eda_export` | 预设 `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` + `save_file`（任意返回文件接口落盘）；`overwrite`；浏览器版返回 base64 / blobs path |
 | `eda_task` | `taskId` 查任务状态（queued / dispatched / claimed / running / ok / error / rejected / timeout / unknown / expired）；响应丢失 / `TASK_TIMEOUT` 后取回迟到结果 |
 | `eda_view` | `take_screenshot`（2D）、`take_screenshot_3d`（v4.1.112+）、`render_page`（原理图渲染图 png / svg，v4.1.83+，图页不必激活）、`zoom_to_all`、`zoom_to_region`、`zoom_to_selected` |
@@ -39,7 +39,7 @@
 - PCB：mil，Y 向上，旋转逆时针为正，层 `1` 顶层、`11` 板框。
 - 原理图：10mil，原点图页左下，Y 向上。
 - 手工布局 / 走线：坐标必须由 Agent 显式传入，工具不猜、不做自动布局。
-- 自动布线：允许调用 `startAutoRouting`，优先 `ULTRA_FAST`（`optimization: 2`）。
+- 自动布线：允许调用 `startAutoRouting`，默认 `optimization: 1`；部分版本 `ULTRA_FAST`（`optimization: 2`）会静默产出 0 条导线，工具在 completed 且 0 导线时自动用 1 重试一次（见 §3.7）。
 
 ### 2.3 返回格式
 
@@ -69,7 +69,7 @@
 `ok` 语义：
 
 - `ok:false` 只表示**工具执行失败**（参数非法、API 不存在、超时、目标文档未激活等），必须带 `error`；实现层不得把「检查不通过」抛成执行失败。
-- 「执行成功但检查不通过」用独立字段表达：DRC 为 `ok:true, passed:false`；网表比对为 `ok:true, match:false, mismatches: [...]`；下单条件未满足为 `ok:true, eligible:false`。
+- 「执行成功但检查不通过」用独立字段表达：DRC 为 `ok:true, passed:false`；函数不在工具侧做网表文本解析——`get_netlist` 传 `expect` 时原样返回网表并把 `match` 置 `null`（附 warning，由 Agent 自行核对）；下单条件未满足为 `ok:true, eligible:false`。
 - 信封级 `warnings` 是字符串数组（工具级提示）；业务计数用 `errorCount` / `warningCount` 等独立命名，避免与信封字段同形。
 
 ### 2.4 原子性
@@ -81,8 +81,8 @@
 ### 2.5 目标文档
 
 - 所有写 / 检查动作默认作用于**当前激活文档**（当前图页 / 当前 PCB）。
-- 目标未激活时返回 `DOC_NOT_ACTIVE`，提示先 `eda_project open_page`；工具不自动切换文档，避免改错对象（例外：`start_auto_route` / `import_changes` / `order_layout` / `eda_view` 截图会按需打开并激活目标文档）。
-- 除 `start_auto_route` / `import_changes` / `eda_view` 截图外，动作不提供 `tabId` 参数；要操作其它图页由 Agent 先显式打开。
+- 目标未激活时返回 `DOC_NOT_ACTIVE`，提示先 `eda_project open_page`；工具不自动切换文档，避免改错对象（例外：`eda_pcb import_changes` 可传 `pcbUuid` / `pcbName`、`eda_schematic import_changes` 可传 `pageUuid` / `pageName`、`order_layout` 会按 Board 关联打开 PCB、`eda_view` 截图按 `tabId` 定位）。
+- 除两个 `import_changes` 的目标参数与 `eda_view` 截图的 `tabId` 外，动作不提供文档定位参数；要操作其它图页由 Agent 先显式打开。
 
 ### 2.6 工具命名
 
@@ -118,6 +118,7 @@
 ```json
 { "action": "get_status" }
 { "action": "list_projects", "scope": "all" }
+{ "action": "create_project", "name": "Gateway-Test-20261216", "projectName": "gateway-test", "description": "电源指示灯板", "fileFormat": "eprj3", "withBoard": true }
 { "action": "open_project", "name": "MyBoard" }
 { "action": "open_page", "project": "MyBoard", "page": "Main" }
 { "action": "save_document" }
@@ -128,6 +129,10 @@
 
 - `get_status`：当前工程（名称 / UUID / 团队）、已打开文档与激活 tabId、图页列表（uuid / 名称）、Board 关联（原理图 ↔ PCB）
 - `list_projects`：`dmt_Team.getAllTeamsInfo()` → 每个 `team.uuid` 调 `getAllProjectsUuid(team.uuid)` → `getProjectInfo(uuid)`
+- `create_project`：
+  - `dmt_Project.createProject(friendlyName, projectName?, teamUuid?, folderUuid?, description?, collaborationMode?, fileFormat?)` → 工程 uuid；`fileFormat` 只接受枚举值 `eprj3` / `eprj2`（不是成员名），其他值返回 `INVALID_PARAM`；**按 EDA 内置 API 文档（4.1.128 半离线实测：传 `eprj2` 生成 `.eprj2` 文件），`fileFormat` 仅在客户端半离线 / 全离线模式下生效**，在线模式与浏览器版工程存云端、格式由服务端决定，此时工具丢弃 `fileFormat`、不传给 `createProject`，并附 warning（不报错，工程照常创建）；API 不存在时 `UNSUPPORTED_IN_VERSION`，创建失败 / 无 uuid 返回 `PROJECT_CREATE_FAILED`
+  - 新建工程**不含任何文档**：工程树异步刷新，先 `waitForReady()`（v4.1.79+，缺失时回读轮询）再回读 `getProjectInfo(uuid)`（15s）；`createProject` 不保证自动激活，未激活时 `openProject(uuid)` 切过去
+  - `withBoard` 默认 `true`：`dmt_Board.createBoard()` 自动带一对关联原理图 / PCB，返回板子名称；随后按 `parentBoardName` 解析 `schematicUuid` / `pcbUuid`，按 `parentSchematicUuid` 解析 `pageUuid`；板子自带的原理图没有图页时用 `dmt_Schematic.createSchematicPage(schematicUuid)` 补一个，保证后续画图有落点
 - `open_project`：按名称 / UUID 匹配 `dmt_Project.openProject`
 - `open_page`：`getAllSchematicPagesInfo()` / `getAllPcbsInfo()` 按名称取图页 UUID，再 `openDocument`
 - `save_document`：`sch_Document.save()` / `pcb_Document.save()`
@@ -153,10 +158,25 @@
 }
 ```
 
+返回（`create`）：
+
+```json
+{
+  "created": true,
+  "project": { "uuid": "...", "name": "gateway-test", "friendlyName": "Gateway-Test-20261216", "team": "个人" },
+  "board": { "name": "Board1", "schematicUuid": "...", "pcbUuid": "...", "pageUuid": "..." }
+}
+```
+
+`board` 在 `withBoard: false` 或版本不支持 `createBoard` 时为 `null`（后者附 warning）；工程树尚未刷新完成时 `project` / `board` 字段可能为空并附「稍后重试 get_status」warning，不算失败。
+
 边界：
 
 - `list` 默认只返回当前团队 + 个人；`scope: "all"` 遍历所有团队。
 - 名称重复时返回候选列表，让 Agent 选择，不自动猜。
+- `create_project` 的 `fileFormat` 只对半离线 / 全离线客户端生效；在线模式与浏览器版工程存云端、格式由服务端决定，传了也不生效——工具忽略该参数并附 warning。离线模式下即使返回了工程 uuid 也不代表指定格式已落地，需核对生成文件扩展名（API 文档原话）。
+- `create_project` 的 `name`（friendlyName）必须唯一；重名 / 离线 / 只读时 `createProject` 返回空 uuid，工具报 `PROJECT_CREATE_FAILED`，不重试也不改去打开同名工程。
+- 新建工程没有文档；`withBoard: true` 依赖 `dmt_Board.createBoard`，版本缺失时只给 warning，不静默伪造文档。
 
 
 ### 3.3 `eda_api`
@@ -192,6 +212,9 @@
 
 { "action": "search_devices", "scope": "system", "lcsc": "C1523" }
 
+{ "action": "batch_search_devices", "scope": "system",
+  "queries": [{ "wd": "AMS1117", "limit": 5 }, { "wd": "0603", "limit": 10, "offset": 0 }] }
+
 { "action": "search_footprints", "scope": "system", "query": "0402", "limit": 10 }
 { "action": "search_footprints", "scope": "personal", "query": "QFN", "limit": 10 }
 { "action": "bind_footprint", "target": "device", "libraryUuid": "...", "targetUuid": "...", "footprintUuid": "...", "footprintLibraryUuid": "..." }
@@ -202,6 +225,8 @@
 { "action": "copy_entry", "kind": "device", "sourceUuid": "...", "sourceLibraryUuid": "lcsc", "targetLibraryUuid": "project", "newName": "MyDevice" }
 
 { "action": "create_device", "libraryUuid": "project", "name": "MyDevice" }
+{ "action": "get_source", "kind": "footprint", "uuid": "...", "libraryUuid": "..." }
+{ "action": "update_source", "kind": "footprint", "uuid": "...", "libraryUuid": "...", "source": "...先读回原文再改写..." }
 { "action": "modify_entry", "kind": "device", "uuid": "...", "libraryUuid": "...", "name": "MyDeviceV2", "parameters": { "Manufacturer": "YAGE" } }
 { "action": "render_entry", "kind": "footprint", "uuid": "...", "libraryUuid": "..." }
 ```
@@ -238,34 +263,56 @@
 | `system` | 系统库 | `batchSearchDevices({ uid: 'lcsc' })`，3.2 回退 `search(key, systemLibraryUuid)` |
 | `personal` | 个人库 | `batchSearchDevices({ uid: 'mine' })`，3.2 回退 `search(key, personalLibraryUuid)` |
 | `all-user` | 所有非系统库（个人 + 团队 + 收藏等） | `batchSearchDevices({ uid: 'user' })` |
-| `library` | 指定库 | `lib_Device.search(key, libraryUuid)` |
-| `project` | 工程库 | `lib_Device.search(key, projectLibraryUuid)` |
+| `library` | 指定库 | `batchSearchDevices({ uid: libraryUuid })`，3.2 回退 `lib_Device.search(key, libraryUuid)` |
+| `project` | 工程库 | `batchSearchDevices({ uid: projectLibraryUuid })`，3.2 回退 `search(key, projectLibraryUuid)` |
 
 **搜索方式**
 
-- 4.1.103+ 优先 `lib_Device.batchSearchDevices({ uid, queries: [{ wd, limit }] })`，一次返回详情和符号 / 封装
+- 4.1.103+ 优先 `lib_Device.batchSearchDevices({ uid, queries: [{ wd, limit }] })`，返回按搜索词分组（器件在 `group.devices`），一次拿到详情和符号 / 封装
+- `batchSearchDevices` 抛错（全离线 / 冷启动 / 后端不可用）时降级到 `lib_Device.search` 并附 warning；`RESULT_MAPPING_FAILED` 不降级（结构变了，重试没有意义）
 - 3.2 / 旧版本：`lib_Device.search(key, libraryUuid, ...)`
-- `lcsc` 只在 `scope: "system"` 下有效；用 `getByLcscIds()` 或 `searchByProperties({ supplierId })`
+- `lcsc` 只在 `scope: "system"` 下有效；用 `getByLcscIds()`，失败 / 不可用时回退 `searchByProperties({ supplierId })` 并附 warning
 - **非系统库没有 LCSC 编号**，不要要求用户提供 C 编号，也不要按 C 编号过滤
-- 私有化部署环境 `getByLcscIds()` 不可用，必须走关键字搜索
+- 私有化部署环境 `getByLcscIds()` 不可用，必须走关键字搜索（工具自动回退）
 
-返回：
+**批量搜索：`batch_search_devices`**
+
+```json
+{ "action": "batch_search_devices", "scope": "system",
+  "queries": ["AMS1117", "0.1uF 0402", { "wd": "0603", "limit": 20, "offset": 20 }] }
+```
+
+- `queries` 支持字符串数组或 `[{ wd, limit?, offset? }]`，最多 100 个词；`scope` / `libraryUuid` 语义与 `search_devices` 一致，`uid` 映射相同（lcsc / mine / user / owner UUID）
+- 只走 `batchSearchDevices`（v4.1.103+）：接口不存在返回 `UNSUPPORTED_IN_VERSION`（提示逐词调 `search_devices`），调用失败返回 `SEARCH_FAILED`，不逐词硬凑
+- 返回 `{ scope, queries: [wd...], total, count, groups: [{ wd, total, count, devices }] }`；`total` 是各词 `total` 之和，`count` 是本次实际返回条数，分页用 `offset`
+- 某个关键词 0 命中不是错误（`groups` 里该组 `devices: []`）；全部 0 命中附 warning
+
+返回（`search_devices` / `batch_search_devices` 的器件项统一为）：
 
 ```json
 {
   "scope": "personal",
+  "query": "buck",
+  "total": 12,
+  "count": 1,
   "devices": [
     {
       "libraryUuid": "...",
-      "libraryName": "个人库",
       "uuid": "...",
       "name": "0.1uF 0402",
-      "lcsc": null,
-      "supplierId": null
+      "description": "...",
+      "supplierId": "C1525",
+      "symbol": { "uuid": "...", "name": "..." },
+      "footprint": { "uuid": "...", "name": "..." },
+      "model3D": null
     }
   ]
 }
 ```
+
+- 料号字段是 `supplierId`：顶层 `supplierId` 已废弃，新版本放在 `otherProperty['Supplier Part']`，工具依次回退 `otherProperty.supplierId` / `lcsc`，都没有则为 `null`（非系统库正常为 `null`，不算失败）
+- `symbol` / `footprint` / `model3D` 统一为 `{ uuid, name }` 或 `null`，便于直接接 `place_component` / `bind_footprint`
+- **空结果返回 `devices: []` 并附 warning**，不是错误；返回了记录但全部没有 uuid / name（幽灵条目）时报 `RESULT_MAPPING_FAILED`，要求先用 `eda_call` 查原始结构——绝不把幽灵条目当成功返回
 
 ### 3.4.3 封装搜索与绑定
 
@@ -496,6 +543,18 @@
 - 链路：`create_device / create_footprint / create_symbol` → `openInEditor` → `waitForDocumentReady` → `sys_FileManager.getDocumentSource()` 读当前源码 → Agent 按显式几何改写 → `updateDocumentSource` → `closeDocument(tabId)`
 - 源码格式随版本变化：**先原样读回再改写**，不从零拼接；改写前后 `getGeometry` 回读比对
 
+**专用动作：`get_source` / `update_source`**
+
+```json
+{ "action": "get_source", "kind": "footprint", "uuid": "...", "libraryUuid": "..." }
+{ "action": "update_source", "kind": "footprint", "uuid": "...", "libraryUuid": "...", "source": "..." }
+```
+
+- `get_source`：`openInEditor(uuid, libraryUuid)` + `waitForDocumentReady(tabId)` + `sys_FileManager.getDocumentSource()`，返回 `{ kind, uuid, libraryUuid, tabId, source }`（对象会 JSON 序列化）；**编辑页保持打开**，由调用方决定何时关闭
+- `update_source`：同一链路写回 `lib_Footprint.updateDocumentSource` / `lib_Symbol.updateDocumentSource`，返回 `{ updated, tabId }`，并在 `finally` 里关闭编辑页
+- `kind` 只支持 `symbol` / `footprint`；`openInEditor` / `updateDocumentSource` / `getDocumentSource` 任一缺失返回 `UNSUPPORTED_IN_VERSION`
+- 写回后必须 `getGeometry` 回读 / `render_entry` 目检，`updateDocumentSource` 返回 `true` 不代表几何已生效
+
 **验证闭环**（弥补 `eda_check` 不覆盖库几何）：
 
 1. `getGeometry` 回读，逐项比对传入尺寸 / 坐标
@@ -543,7 +602,7 @@
 | 返回值形态 | 规范化结果 |
 |---|---|
 | 普通对象 / 数组 / 字符串 / 数值 | 原样（数组超 200 项截断并附 `__truncatedItems`） |
-| 图元对象 | `getState_*()` 展开为普通字段（如 `{ primitiveId, x, y, … }`） |
+| 图元对象 | `getState_*()` 展开为普通字段，键名保留下划线后的原大小写（如 `PrimitiveId`、`Location`）；`eda_pcb / eda_schematic get_snapshot` 另外补 `primitiveId` / `designator` 小写别名 |
 | `File` / `Blob` | `{ __blob: true, name, size, type }` 摘要（需要内容时在 `eda_script` 内转 base64） |
 | `ArrayBuffer` / TypedArray | `{ __binary: true, byteLength, preview }`（前 64 字节） |
 | 结果 JSON 超 256KB | `{ __largeResult: true, path, bytes, preview }`，完整 JSON 在桥接 `blobs/` 下，直接读文件 |
@@ -567,6 +626,8 @@
 
 **超时**：120s（`TASK_TIMEOUT_MS` 特判）。
 
+**报错**：脚本抛出的非 `ToolError` 异常统一包装为 `SCRIPT_ERROR`，message 后附脚本行号（`<anonymous>:N:C` 扣掉包装函数头 2 行后还原为脚本内行号，最多 3 帧，如 `boom (script line 3:11)`），Agent 据此定位自己写的代码行；`ToolError` 原样透传。
+
 **原子批量**（脚本内直接写）：
 
 ```js
@@ -588,7 +649,7 @@ try {
 
 ### 3.7 `eda_pcb`
 
-**目的**：按 Agent 显式坐标执行 PCB 布局、走线、过孔、删除；自动布线允许调用 EDA 引擎，优先 `ULTRA_FAST`；自动布局不使用 EDA 内置接口。
+**目的**：按 Agent 显式坐标执行 PCB 布局、走线、过孔、删除；自动布线默认 `optimization: 1`（部分版本 ULTRA_FAST 会静默 0 导线，工具自动降级重试）；自动布局不使用 EDA 内置接口。
 
 > `import_changes` 方向固定为**原理图 → PCB**；反向用 `eda_schematic` 的 `import_changes`。
 
@@ -604,11 +665,12 @@ try {
 { "action": "move_components", "items": [{ "designator": "U1", "x": 1200, "y": 900, "rotation": 90 }] }
 { "action": "place_component", "libraryUuid": "...", "deviceUuid": "...", "layer": 1, "x": 5000, "y": 5000 }
 { "action": "route_tracks", "tracks": [{ "net": "VCC_5V", "layer": 1, "points": [[1000,800],[1200,800]], "width": 10 }] }
-{ "action": "start_auto_route", "optimization": 2, "clearFirst": true, "engineConfig": { "...": "..." } }
+{ "action": "start_auto_route", "clearFirst": true, "engineConfig": { "...": "..." } }
 { "action": "add_vias", "vias": [{ "net": "VCC_5V", "x": 1200, "y": 800, "holeDiameter": 20, "diameter": 40 }] }
 { "action": "set_designator", "items": [{ "designator": "U1", "x": 1200, "y": 950, "rotation": 90 }] }
 { "action": "delete_primitives", "primitiveIds": ["..."], "designators": ["R1", "U2"] }
 { "action": "import_changes", "schematicUuid": "...", "force": true, "createIfMissing": true }
+{ "action": "commit_command_group", "groupId": "apigroup-..." }
 ```
 
 明确不做：
@@ -722,8 +784,10 @@ try {
 - 至少 3 个不同点，首尾必须闭合
 - 坐标有限，相邻点不能重合
 - 矩形宽高 > 0，`lineWidth > 0`
-- 默认 `replaceExisting: false`；已有板框时直接报错，避免误删
-- `replaceExisting: true` 时先记录旧板框 primitiveId，再在 commandGroup 中删除并创建；v3.2 没有 commandGroup，失败返回 `partial: true`
+- 默认 `replaceExisting: false`；已有板框时直接报错 `OUTLINE_EXISTS`，避免误删
+- `replaceExisting: true` 时先记录旧板框 `primitiveId`，再在 commandGroup 中删除并创建；v3.2 没有 commandGroup，失败返回 `partial: true`
+- 返回 `{ created: true, replaced, deletedIds, partial, polygonSource }`：`deletedIds` 就是替换前旧板框的 `primitiveId` 列表（创建新板框前成功读取，Agent 可直接与上一份 `get_snapshot.outlineIds` 对账）
+- 创建失败返回 `OUTLINE_FAILED`；板框外器件只给 warning，不自动移动
 - 不支持板框挖孔 / 多个外轮廓；第一版只支持单外轮廓
 
 设置板框后：
@@ -751,19 +815,20 @@ try {
 - 单位 mil，旋转逆时针为正
 - 批量移动默认放在一个 commandGroup 中；失败回滚
 - 默认检查是否在板框内；`allowOutsideBoard: true` 可放行
+- 移动后自动 `pcb_PrimitivePour.rebuildAllCopperRegions()`（`copperRebuilt`），避免 DRC 大量假违规；版本缺该接口时给 warning，由 Agent 手动重建
 
 #### `delete_primitives`
 
 - `designators`：解析为 PCB 器件 primitiveId 后删除
-- `primitiveIds`：走线、过孔、器件都按 ID 删除
+- `primitiveIds`：按 ID 逐类尝试删除（走线 → 过孔 → 折线 → 器件），全部失败记 warning
 - designator 不存在或重复时报错，不静默跳过
-- 删除后建议跑 `eda_check({ action: "run_drc", target: "pcb" })`
+- 删除后自动重建覆铜（`copperRebuilt`）；随后建议跑 `eda_check({ action: "run_drc", target: "pcb" })`
 
 #### `get_snapshot`
 
-- `pcb_PrimitiveComponent.getAll()` 读取器件位号 / 坐标 / 层 / 旋转
-- 板框：`pcb_PrimitivePolyline.getAll('', 11)` 还原点集与范围
-- 覆铜 / 填充 / 走线只返回数量，避免大结果
+- `pcb_PrimitiveComponent.getAll()` 读取器件，每个组件平铺所有 `getState_*()`（如 `PrimitiveId` / `Location` / `Rotation`），并补小写别名 `primitiveId` / `designator`，Agent 可直接拿去 `delete_primitives` / `move_components`
+- 板框：`pcb_PrimitivePolyline.getAll('', 11)` 还原点集与范围；同时返回 `outlineIds`（板框图元 ID）与 `outlineCount`
+- 返回 `components`（最多 200 条）、`componentTotal`、`outlines`、`outlineIds`、`counts`（pours / fills / tracks / vias 数量；某类 API 不可用时该项缺省并给 warning，不把「数不出来」当 0）
 
 #### `place_component`
 
@@ -798,39 +863,47 @@ try {
 
 #### `start_auto_route` 细节
 
-- 前置：目标 PCB 已打开并激活；未激活时先 `openDocument` + `activateDocument`
+- 前置：目标 PCB 已打开并激活；否则返回 `DOC_NOT_ACTIVE`（先 `eda_project open_page`，工具不自动切换文档）
 - 版本：不按版本号硬判断；`startAutoRouting` / `getAutoJobStatus` 用 `eda_api` 运行时探测（版本表对 v3.2 标 ⚠️，需现场确认），确认不存在才返回 `UNSUPPORTED_IN_VERSION`
 - 默认参数：
   ```json
   {
-    "optimization": 2,
+    "optimization": 1,
     "engineConfig": { "...": "..." }
   }
   ```
 - 默认保留既有布线：`existingPrimitiveMode: 'remove'` 必须显式传入；清线用显式 `clearFirst: true`（先 `clearRouting('all')` 再布），二者关系在 schema 描述中写明
-- `optimization: 2` 即 `EPCB_AutoRoutingOptimization.ULTRA_FAST`
+- `optimization: 1` 是默认引擎；`optimization: 2` 即 `EPCB_AutoRoutingOptimization.ULTRA_FAST`（显式传才使用）。实测部分版本 ULTRA_FAST 会静默产出 0 条导线，所以工具在 `completed` 且新增导线为 0、且用的是非 1 优化时，自动用 optimization 1 重试一次并附 warning
 - `clearFirst: true` 时先 `pcb_Document.clearRouting('all')`
-- 轮询 `getAutoJobStatus(jobId)` 到 `completed` / `failed` / `cancelled`
+- 轮询 `getAutoJobStatus(jobId)` 到 `completed` / `failed` / `cancelled`（默认 `timeoutMs` 540s）
 - 主动取消：`pcb_Document.cancelAutoJob(jobId)`（beta，实测存在）——Agent 请求取消或超时预算耗尽时调用
-- 失败时用 `getAutoJobLog(jobId)` 返回日志摘要
+- 失败时用 `getAutoJobLog(jobId)` 返回日志摘要（截断 4000 字符）
 - 只有 `completed` 才认为布线已提交；取消 / 超时会丢弃已算出的走线和过孔
 - 超时：桥接默认任务超时 60s；长动作在 `TASK_TIMEOUT_MS` 特判加长为 600s（配置可覆盖），清单：`eda_pcb` 的 `start_auto_route` / `import_changes` / `set_layers`、`eda_view` 的 `take_screenshot_3d`。仍超时则任务置 `TASK_TIMEOUT`，迟到结果不随超时响应返回——Agent 先 `eda_task` 取回迟到结果再决定，不要直接重试
 - 阻塞：执行器单消费者串行，工具内轮询期间队列阻塞；ULTRA_FAST 通常秒级可接受，迭代式引擎可能 8–10 分钟，超时按上一条处理
 - 极速引擎下 `RoutingNets` / `layers` / `cornerStyle` 不生效，网络范围通过 `engineConfig.classes` / `skipNets` 控制
 - `engineConfig.pours` 会自动生成 GND 覆铜边框（比板框外扩 20mil）；返回 warning 列出自动生成的覆铜 primitiveId，避免 Agent 再调 `pour` 重复铺铜；`rules` 先读 `pcb_Drc.getCurrentRuleConfiguration()`
-- 返回：
+- 返回（用开始前后 `getAllPrimitiveId` 计数差分统计新增量）：
   ```json
   {
     "ok": true,
     "action": "start_auto_route",
     "jobId": "fe-auto-xxxxx",
+    "phase": "completed",
     "completed": true,
+    "engineUsed": 1,
+    "attempts": 1,
+    "trackCount": 12,
+    "viaCount": 3,
     "unroutedCount": 0,
-    "durationMs": 8200
+    "durationMs": 8200,
+    "log": "..."
   }
   ```
-- 布线完整度只用 `unroutedCount` 表达，不用 `partial`（避免与 §3.4 原子性字段双语义）
-- 失败 / 取消：`ok:false` + `error.code: ROUTE_FAILED` / `ROUTE_CANCELLED`（结果已知，不适用「结果未知查 `eda_task`」）；`unroutedCount` 统计不到时提示用 `eda_check({ action: "get_unrouted" })` 查询
+- **不要只看 `completed: true`**：`trackCount === 0` 时即使 completed 也附 `AUTO_ROUTE_NO_TRACKS` warning（引擎没布出任何导线），必须结合 `eda_check get_unrouted` / 布局 / 板框排查
+- 布线完整度只用 `unroutedCount` 表达，不用 `partial`（避免与 §3.4 原子性字段双语义）；统计不到时为 `null`，提示用 `eda_check({ action: "get_unrouted" })`
+- `startAutoRouting` 未返回 jobId（旧版行为不同）时返回 `started: true, completed: false, raw`，不把无法轮询当成成功
+- 失败 / 取消：`ok:false` + `error.code: ROUTE_FAILED` / `ROUTE_CANCELLED`（结果已知，不适用「结果未知查 `eda_task`」）
 
 #### `import_changes` 细节（从原理图导入）
 
@@ -853,6 +926,19 @@ try {
 - `createBoard` 的 `schematicUuid` 必须是原理图实体 UUID；传图页 UUID 会返回 `undefined`
 - 已有关联 PCB 时不要重复 `createBoard`，否则会多出一块 Board
 - `importChanges` 返回 `true` 只表示调用成功；交互模式不代表用户已确认
+- 导入后工具回读位号集合：**重复位号**（多见于原理图已删、PCB 残留的幽灵器件）会在 warnings 里列出，提示用 `delete_primitives` 按 `primitiveId` 删除后重跑，不自动删除
+- 返回 `{ applied, raw, componentCount, designators, netlist }`；`applied` 只在 `importChanges` 返回 `true` / `{ ok: true }` 时为真
+
+#### `commit_command_group`
+
+```json
+{ "action": "commit_command_group", "groupId": "apigroup-..." }
+```
+
+- 写操作的批处理可能留下未提交的命令组，之后所有写操作被 `CONFLICT` 阻断。语义工具检测到冲突会自动提交遗留组并重试一次（返回值带 `recoveredGroup`，已完成的编辑保留，不 rollback）
+- 也可显式提交：`pcb_Document.commitCommandGroup(groupId)`；v4.1.93+，缺失返回 `UNSUPPORTED_IN_VERSION`
+- 返回 `{ groupId, committed }`；没有遗留组时由 EDA 报错透传，不会伪成功
+- 不要用 `rollbackCommandGroup` 清冲突——那会撤销已完成的移动 / 板框
 
 ### 3.8 `eda_schematic`
 
@@ -998,10 +1084,10 @@ try {
 从 PCB 反向导入变更到原理图：
 
 ```json
-{ "action": "import_changes", "force": true }
+{ "action": "import_changes", "force": true, "pageName": "Main" }
 ```
 
-- 打开并激活目标原理图
+- 当前激活的是原理图页就直接导入；否则按 `pageUuid` / `pageName` 打开并激活目标图页（找不到返回 `PAGE_NOT_FOUND`，都没传返回 `DOC_NOT_ACTIVE`）
 - `sch_Document.importChanges(force)`
 - `force: true` 跳过“导入更新”弹窗并等待完成
 - 返回 `pendingConfirmation: true` 时表示还在等待用户确认，不能当作已应用
@@ -1029,17 +1115,17 @@ try {
 
 内部：
 
-- **网表**：`sch_Netlist.getNetlist('Protel2')` 或 `sch_ManufactureData.getNetlistFile`（后者存在性用 `eda_api` 确认）
+- **网表**：`sch_Netlist.getNetlist('Protel2')` 或 `sch_ManufactureData.getNetlistFile`（后者存在性用 `eda_api` 确认）；超 60000 字符截断并提示用 `eda_export export_netlist` 落盘。传 `expect` 时**不做文本解析**：原样返回网表 + `expect`，`match` 置 `null` 并附 warning，由 Agent 自行核对（网表格式随版本变化，工具侧解析很脆弱）
 - **原理图 DRC**：
   - 先确保原理图已打开并激活
   - v4.1.118+ 先 `sch_Document.waitForAllDocsConsistent()`；更早版本直接调用后重试
   - `sch_Drc.check(strict, false, true)` 取详细错误数组
   - 按 `ISCH_DrcError.type` 区分 `fatalError` / `error` / `warn`
 - **PCB DRC**：
-  - 前置提示：move / delete 等写操作后未重建覆铜会出现大量假违规（实测 140 项）；`eda_check` 保持只读、不在内部重建，返回 warning 提示 Agent 先执行重建（`pour` / `start_auto_route` 动作内部已自动重建）
+  - 前置提示：move / delete 等写操作后未重建覆铜会出现大量假违规（实测 140 项）；`eda_check` 保持只读、不在内部重建，返回 warning 提示 Agent 先执行重建（`pour` / `start_auto_route` / `move_components` / `delete_primitives` 动作内部已自动重建）
   - v4.1.93+ 用 `pcb_Drc.checkDetailed({ includeGroups: true })`（门槛运行时用 `eda_api` 探测）
+  - `checkDetailed` 抛 `INCOMPLETE_RESULT` 时返回 `CHECK_INCOMPLETE` 失败，不能当作通过；其它失败降级到 `pcb_Drc.check`
   - 3.2 / 旧版本回退 `pcb_Drc.check(strict, false, true)`，再归一化分组结果
-  - `checkDetailed` 抛 `INCOMPLETE_RESULT` 时必须返回失败，不能当作通过
 - **未布线**：`pcb_Document.getRatlines()`（beta，实测存在，分页读飞线）；前置 `getCalculatingRatlineStatus` / `startCalculatingRatline` 确保飞线计算已开启；探测不到时返回 `UNSUPPORTED_IN_VERSION`
 - 等待：`waitForAllDocsConsistent`（v4.1.118+）只在**原理图编辑器激活**时可用，仅用于原理图侧；PCB 激活时返回 `ok:false, timeout:false`，是「不可用」不是超时；更早版本直接重试
 
@@ -1053,17 +1139,22 @@ try {
   "passed": false,
   "errorCount": 2,
   "warningCount": 1,
+  "total": 3,
   "violations": [
     { "type": "error", "code": "...", "message": "...", "primitiveIds": ["..."] }
   ]
 }
 ```
 
+- `violations` 最多 200 条；`type` / `code` / `message`（截断 500 字符）/ `primitiveIds`（最多 20 个）由各版本原始结构宽松归一化
+- `passed`：`strict=false` 时 fatal + error 为 0；`strict=true` 时 warning 也计入
+
 边界：
 
 - `strict=true` 时 warning 也计为不通过；需要只看 error 时由 Agent 按 `type` 过滤。
 - 原理图 DRC 作用于当前激活图页；`target: "schematic"` 不自动打开图页，未激活时按 §2.5 返回 `DOC_NOT_ACTIVE`。
 - PCB DRC 的 `checkDetailed` 是 v4.1.93+；旧版本回退结果结构不同，统一归一化。
+- `get_netlist` / `run_drc target: "schematic"` 需要当前激活的是原理图图页，`run_drc target: "pcb"` / `get_unrouted` 需要 PCB；类型不符返回 `DOC_NOT_ACTIVE`。
 
 ### 3.10 `eda_export`
 
@@ -1299,6 +1390,10 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 | 场景 | 预期 |
 |---|---|
 | `eda_project list_projects` 多团队 | 返回个人 + 团队工程，不遗漏 |
+| `eda_project create_project` 默认 `withBoard` | 工程 uuid 非空；Board 带原理图 / PCB / 图页；`get_status` 切换成功 |
+| `eda_project create_project` 重名 / 离线 | `PROJECT_CREATE_FAILED`，不重试、不打开同名工程 |
+| `eda_project create_project` `fileFormat` 非法 | `INVALID_PARAM`（只接受 `eprj3` / `eprj2`） |
+| `eda_project create_project` 在线模式传 `fileFormat` | 忽略该参数并附 warning，工程正常创建，不传 `fileFormat` 给 `createProject` |
 | `eda_project open_page` 名称重复 | 返回候选，不自动猜 |
 | `eda_api({ query })` 关键字检索 | 返回命中类 / 方法，可直接用于 `eda_call` |
 | `eda_export save_file` 通用落盘 | 文件存在，内容与接口返回一致 |
@@ -1307,15 +1402,20 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 | `eda_schematic place_component` sch（画布分支） | `sch_PrimitiveComponent.create` 成功 |
 | `eda_pcb place_component` | 器件落在指定层 / 坐标 |
 | `eda_check get_unrouted` | 未连接网络数与飞线一致 |
-| `eda_pcb get_snapshot` | 返回器件坐标 / 层 / 位号 |
+| `eda_pcb get_snapshot` | 返回组件平铺字段 + 小写 `primitiveId` / `designator`，`outlineIds` 与 `counts` 非空 |
 | `eda_project get_status` | 返回当前工程 / 文档 / 图页 / Board 关联 |
 | `eda_project open_project / save_document / close_document` | 状态切换正确 |
 | `eda_export export_step / export_pdf / export_netlist` | 文件存在、可打开 |
 | `eda_view zoom_to_*`、`eda_order order_shell3d` | 冒烟：不抛错、返回结构完整 |
-| `eda_check get_netlist` 正常 / 串网 | 返回 mismatches |
+| `eda_check get_netlist` 正常 / 串网 | 返回原始网表与 `format`；传 `expect` 时 `match: null` + warning |
 | `eda_check run_drc` 原理图 | 返回 error / warning 分类 |
 | `eda_check run_drc` PCB | 返回结构化违规；`INCOMPLETE_RESULT` 视为失败 |
 | `eda_library search_devices` 个人 / 团队库 | 指定归属命中，非系统库允许无 LCSC |
+| `eda_library search_devices` 系统库关键字 | 返回真实器件，`uuid` / `name` 非空；`supplierId` 取自 `otherProperty['Supplier Part']` |
+| `eda_library search_devices` 0 命中 | `devices: []` + warning，不报错 |
+| `eda_library search_devices` 返回记录全部无 uuid / name | `RESULT_MAPPING_FAILED`，不伪成功 |
+| `eda_library batch_search_devices` 多关键词 | 每个词一组 `total` / `count` / `devices`，`offset` 生效 |
+| `eda_library batch_search_devices` 接口缺失 / 调用失败 | `UNSUPPORTED_IN_VERSION` / `SEARCH_FAILED`，不逐词硬凑 |
 | `eda_library search_footprints` | 搜索封装，返回 libraryUuid |
 | `eda_library bind_footprint` | 器件封装绑定成功，回读一致 |
 | `eda_library bind_footprint` 系统库器件 | 提示先 copy 到可写库 |
@@ -1328,6 +1428,8 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 | `eda_library create_footprint` 含焊盘 | 回读坐标 / 尺寸与传入一致 |
 | `eda_library create_symbol` 含引脚 | 回读引脚编号 / 坐标一致 |
 | `eda_library create_footprint` wizard 通道（SOP-8 向导） | 生成成功、`getRenderImage` 可目检 |
+| `eda_library get_source / update_source` | 读回源码原文，改后写回；`getGeometry` 回读一致 |
+| `eda_library get_source / update_source` 接口缺失 | `UNSUPPORTED_IN_VERSION` |
 | `eda_library render_entry` 封装渲染图 | 返回图片，尺寸非零 |
 | 封装创建后 place + `eda_view take_screenshot` | 可放置、截图可目检 |
 | `eda_library search_models3d` | 返回模型 uuid / libraryUuid |
@@ -1344,14 +1446,19 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 | `eda_pcb set_layers` 2 → 4 | 内层出现，层数正确 |
 | `eda_pcb set_stackup` alpha 不可用 | 返回 UNSUPPORTED_IN_VERSION |
 | `eda_pcb set_outline` 矩形 / 折线 | 板框点集正确，闭合 |
-| `eda_pcb set_outline` 已有板框 | 默认报错，`replaceExisting` 才替换 |
-| `eda_pcb move_components` 单个 / 多个 | 回读坐标一致 |
+| `eda_pcb set_outline` 已有板框 | 默认 `OUTLINE_EXISTS`，`replaceExisting` 才替换 |
+| `eda_pcb set_outline` `replaceExisting: true` | 返回 `deletedIds` 与替换前 `outlineIds` 一致 |
+| `eda_pcb move_components` 单个 / 多个 | 回读坐标一致；`copperRebuilt: true` |
 | `eda_pcb move_components` 板框外 | 默认拒绝并回滚 |
 | `eda_pcb route_tracks` 折线 / 相交 | 段数、网络正确，记录分割 |
-| `eda_pcb start_auto_route` ULTRA_FAST | job 完成，unroutedCount 正确（不用 partial） |
+| `eda_pcb start_auto_route` 不传 optimization | 按 `engineUsed: 1` 执行；返回 `trackCount` / `viaCount` / `unroutedCount` / `attempts` |
+| `eda_pcb start_auto_route` completed 但 0 导线 | 带 `AUTO_ROUTE_NO_TRACKS` warning；非 1 优化时自动降级重试一次 |
 | `eda_pcb start_auto_route` 中途取消 | `ok:false` + ROUTE_CANCELLED，不提交走线 |
 | `eda_pcb import_changes` 已有 PCB | 导入更新，位号 / 网络回读一致 |
 | `eda_pcb import_changes` 无 PCB | 创建 Board 与 PCB 并导入 |
+| `eda_pcb import_changes` 重复位号 | warnings 列出重复位号，提示按 primitiveId 删除后重跑 |
+| `eda_pcb commit_command_group` 遗留组 | 提交成功，后续写操作不再 `CONFLICT` |
+| PCB 写操作遇到遗留命令组 | 自动提交并重试一次，返回 `recoveredGroup` |
 | `eda_pcb delete_primitives` 按位号 | 解析后删除，缺失 / 重复报错 |
 | `eda_pcb delete_primitives` 按 primitiveIds | 走线 / 过孔删除成功 |
 | 浏览器版 `eda_export` / `eda_view` | 返回 base64 / blobs path，不报错 |
@@ -1376,13 +1483,14 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 | `eda_view render_page` 指定未激活图页 | 渲染目标页成功，图页无需激活 |
 | `eda_view render_page` v4.1.83 之前 / 工程未打开 | UNSUPPORTED_IN_VERSION / PROJECT_NOT_FOUND |
 | `eda_script` 手动 commandGroup（try / catch 回滚） | 失败整体回滚 |
+| `eda_script` 抛错 | 返回 `SCRIPT_ERROR`，message 带脚本行号 `line N:M`（N 与脚本内一致） |
 
 ## 5. 注意事项与待验证项
 
 1. **PCB 几何校验**：板框挖孔、复杂轮廓、器件重叠只做基础校验。
 2. **截图 API 是 beta**：2D / 3D 在浏览器、桌面的表现可能不同；3D 预览需 v4.1.112+，且模型资源加载可能晚于 `waitForDocumentReady`。
 3. **原理图 DRC**：不同版本接口差异大，需真机验证。
-4. **职责边界**：place_component 放置、move_components 移动、create_device / create_footprint / create_symbol 建库条目；`get_netlist` 比对、`export_netlist` 落盘。
+4. **职责边界**：place_component 放置、move_components 移动、create_device / create_footprint / create_symbol 建库条目；`get_netlist` 返回原始网表（不解析比对）、`export_netlist` 落盘。
 5. **极速布线 engineConfig**：字段随版本变化，实现前用 `eda_api` 查 `IPCB_AutoRouteEngineConfig`，无法确认时要求 Agent 显式传完整配置。
 6. **导出默认路径**：沿用现有工作区规则，不新增默认目录。
 7. **长任务与超时**：`start_auto_route` / `import_changes` / `set_layers` / `take_screenshot_3d` 超时预算 600s；执行器串行，长任务期间队列阻塞是已知取舍。
@@ -1412,6 +1520,7 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 |---|---|---|
 | `get_status` | `dmt_Project.getCurrentProjectInfo` + `dmt_Schematic.getAllSchematicPagesInfo` / `dmt_Pcb.getAllPcbsInfo` + `dmt_Board.getCurrentBoardInfo` | ✅（Board 接口 ⚠️ 探测，缺失时 `board: null`） |
 | `list_projects` | `dmt_Team.getAllTeamsInfo` → `dmt_Project.getAllProjectsUuid(teamUuid)` → `getProjectInfo` | ✅ |
+| `create_project` | `dmt_Project.createProject`（含 `fileFormat` 枚举 `eprj3` / `eprj2`；在线模式 / 浏览器版不传）+ `waitForReady` 回读 + `openProject` 激活 + `dmt_Board.createBoard`（`withBoard` 默认 true）+ `createSchematicPage` 兜底 | 版本缺 `createProject` → `UNSUPPORTED_IN_VERSION`；`createBoard` 缺失只给 warning；就绪等待改回读轮询；在线模式 `fileFormat` 忽略 + warning |
 | `open_project` | `dmt_Project.openProject`；就绪等待 v4.1.79+ `waitForReady` / `getReadyState`（beta，轮询友好） | 就绪等待改轮询 `getCurrentProjectInfo` |
 | `open_page` | 图页 UUID → `dmt_EditorControl.openDocument`；v4.1.79+ `waitForDocumentReady` | ✅ 接口本身；就绪改 `eda_context` 确认 |
 | `save_document` | `sch_Document.save` / `pcb_Document.save` | ✅ |
@@ -1430,6 +1539,7 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 |---|---|---|
 | `list_libraries` | `lib_LibrariesList.getSystemLibraryUuid` / `getPersonalLibraryUuid` / `getProjectLibraryUuid` / `getFavoriteLibraryUuid` / `getAllLibrariesList` | ⚠️ 逐个探测 |
 | `search_devices` | v4.1.103+ `lib_Device.batchSearchDevices({ uid, queries })` | 回退 `lib_Device.search(key, libraryUuid)` ✅ |
+| `batch_search_devices` | `lib_Device.batchSearchDevices({ uid, queries: [{ wd, limit, offset }] })`（v4.1.103+，最多 100 词） | ❌ → `UNSUPPORTED_IN_VERSION`（提示逐词 `search_devices`） |
 | `search_devices`（`lcsc` 参数） | `lib_Device.getByLcscIds` | ⚠️ / `searchByProperties` |
 | `search_footprints` | `lib_Footprint.search` / `searchByProperties` | ⚠️ 探测（基线大概率 ✅） |
 | `search_models3d` | `lib_3DModel.search` | ⚠️ 探测 |
@@ -1439,7 +1549,7 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 | `create_device / create_footprint / create_symbol` 骨架 | `lib_Device.create`（含 association / property）/ `lib_Footprint.create`（含 model3D）/ `lib_Symbol.create` | ⚠️ 探测（beta）→ ❌ 时 `UNSUPPORTED_IN_VERSION` |
 | `modify_entry` | `lib_Device.modify` / `lib_Footprint.modify` → 回读 | ⚠️ 探测（beta）→ ❌ 时 `UNSUPPORTED_IN_VERSION` |
 | 几何通道 A（`create_footprint` / `create_symbol` 传 `wizard`，向导参数化） | `generateFootprintByWizard` / `generateSymbolByWizard`（v4.1.109+）+ `openInEditor`（或 `dmt_EditorControl.openLibraryDocument`）+ `waitForDocumentReady` | ❌ → `UNSUPPORTED_IN_VERSION` |
-| 几何通道 B（`get_source` / `update_source`，文档源码直写） | `getDocumentSource` / `updateDocumentSource`（beta）+ `sys_FileManager.getDocumentSource` | ⚠️ 探测 → ❌ 时 `UNSUPPORTED_IN_VERSION` |
+| 几何通道 B（`get_source` / `update_source`，文档源码直写） | `lib_Footprint/Symbol.openInEditor` + `updateDocumentSource`（beta）+ `sys_FileManager.getDocumentSource`；`get_source` 保留编辑页，`update_source` 写回后关闭 | ⚠️ 探测 → ❌ 时 `UNSUPPORTED_IN_VERSION` |
 | `render_entry` | `lib_Footprint.getRenderImage` / 符号同族（beta） | ❌ 时回退 `place_component` + `eda_view take_screenshot` |
 
 ### 6.5 `eda_call`
@@ -1449,27 +1559,29 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 ### 6.6 `eda_script`
 
 - 同 `eda_call`：通用执行通道，v3.2 无差异
+- 脚本异常包装为 `SCRIPT_ERROR`，附带还原后的脚本行号（包装函数头 2 行已扣除），与 EDA 版本无关
 - 原子批量（脚本内手动 commandGroup）：`pcb_Document.beginCommandGroup` / `commitCommandGroup` / `rollbackCommandGroup`（v4.1.93+，4.1.128 实测存在，另有 `undoLastCommandGroup` / `redoLastCommandGroup`）；v3.2 ❌ → 顺序执行 + `partial: true`
 
 ### 6.7 `eda_pcb`
 
 | action | 主通道 | v3.2 降级 |
 |---|---|---|
-| `get_snapshot` | `pcb_PrimitiveComponent.getAll`（位号 / 坐标 / 层 / 旋转）+ 板框 `pcb_PrimitivePolyline.getAll('', 11)` 还原点集与范围 + pours / fills / tracks / vias 数量统计（`getAllPrimitiveId`，失败仅 warning） | ✅ |
-| `set_outline` | `pcb_MathPolygon.createPolygon` + `pcb_PrimitivePolyline.create` | ✅ |
+| `get_snapshot` | `pcb_PrimitiveComponent.getAll` → 平铺 `getState_*` 并补 `primitiveId` / `designator` 小写别名 + 板框 `pcb_PrimitivePolyline.getAll('', 11)`（`outlines` / `outlineIds` / `outlineCount`）+ pours / fills / tracks / vias 数量统计（`getAllPrimitiveId`，失败仅 warning） | ✅ |
+| `set_outline` | `pcb_MathPolygon.createPolygon` + `pcb_PrimitivePolyline.create`；替换时记录旧 ID 并在 commandGroup 中删除 + 创建，返回 `deletedIds` | ✅；无 commandGroup 时顺序执行 + `partial` |
 | `add_pour` | `pcb_MathPolygon` + `pcb_PrimitivePour.create`；重建 `pcb_PrimitivePour.rebuildAllCopperRegions` / `rebuildCopperRegionsByLayer`（beta） | 创建 ✅；重建 ⚠️ 探测，失败给 warning |
 | `add_fill` | `pcb_PrimitiveFill.create` | ✅（beta ⚠️） |
 | `get_stackup` | `pcb_Layer.getStackup`（v4.1.93+） | ❌ → `UNSUPPORTED_IN_VERSION` |
 | `set_layers` | `pcb_Layer.setTheNumberOfCopperLayers`（beta）+ `getAllLayers` 回读；等待用 `waitForReady` | ⚠️ 探测；等待改轮询 |
 | `set_stackup` | alpha 探测（4.1.128 类清单未见公开方法） | ❌ → `UNSUPPORTED_IN_VERSION` |
-| `move_components` | `pcb_PrimitiveComponent.modify` → `get` 回读 | ✅ |
+| `move_components` | `pcb_PrimitiveComponent.modify` → `get` 回读；完成后 `rebuildAllCopperRegions`（`copperRebuilt`） | ✅；覆铜重建 ⚠️ 探测，失败给 warning |
 | `route_tracks` | `pcb_PrimitiveLine.create`（直线/圆弧均为导线） | ✅（beta ⚠️） |
-| `start_auto_route` | `pcb_Document.startAutoRouting` / `getAutoJobStatus` / `cancelAutoJob` / `clearRouting`（beta）；枚举 `EPCB_AutoRoutingOptimization`、engineConfig `IPCB_AutoRouteEngineConfig` | ⚠️ 版本表标 ⚠️；探测失败 → `UNSUPPORTED_IN_VERSION` |
+| `start_auto_route` | `pcb_Document.startAutoRouting` / `getAutoJobStatus` / `cancelAutoJob` / `clearRouting`（beta）；默认 `optimization: 1`，completed 且 0 导线时自动用 1 重试；返回 `engineUsed` / `attempts` / `trackCount` / `viaCount` / `unroutedCount`；枚举 `EPCB_AutoRoutingOptimization`、engineConfig `IPCB_AutoRouteEngineConfig` | ⚠️ 版本表标 ⚠️；探测失败 → `UNSUPPORTED_IN_VERSION` |
 | `add_vias` | `pcb_PrimitiveVia.create` | ✅ |
 | `place_component` | `pcb_PrimitiveComponent.create({ libraryUuid, uuid }, layer, x, y)` | ✅ |
 | `set_designator` | 位号文字：`pcb_PrimitiveAttribute.getAllPrimitiveId(compId)` → `get` 按 Key 找 Designator → `modify({ x, y, rotation })`（beta，4.1.128 实测） | ⚠️ 探测 → ❌ `UNSUPPORTED_IN_VERSION` |
-| `delete_primitives` | `pcb_PrimitiveLine/Via/Component.delete` | ✅（beta ⚠️） |
-| `import_changes` | `dmt_Board.createBoard` / `dmt_Pcb.createPcb` + `pcb_Document.importChanges`；等待 v4.1.79+ `waitForReady` | ✅ 接口；等待改轮询 |
+| `delete_primitives` | `pcb_PrimitiveLine/Via/Polyline/Component.delete`（逐类尝试）；完成后 `rebuildAllCopperRegions` | ✅（beta ⚠️）；覆铜重建 ⚠️ |
+| `import_changes` | `dmt_Board.createBoard` / `dmt_Pcb.createPcb` + `pcb_Document.importChanges`；等待 v4.1.79+ `waitForReady`；回读重复位号给 warning | ✅ 接口；等待改轮询 |
+| `commit_command_group` | `pcb_Document.commitCommandGroup(groupId)`；写操作遇 `CONFLICT` 时 `withCommandGroup` 自动提交遗留组并重试一次（`recoveredGroup`） | ❌ → `UNSUPPORTED_IN_VERSION`（v4.1.93+） |
 
 ### 6.8 `eda_schematic`
 
@@ -1490,9 +1602,9 @@ pcb_ManufactureData.place3DShellOrder(false, true)
 
 | action | 主通道 | v3.2 降级 |
 |---|---|---|
-| `get_netlist` | `sch_Netlist.getNetlist('Protel2')`；文件版 `sch_ManufactureData.getNetlistFile` | `getNetlist` ✅；`getNetlistFile` ⚠️ |
+| `get_netlist` | `sch_Netlist.getNetlist('Protel2')`；文件版 `sch_ManufactureData.getNetlistFile`；`expect` 原样回传 + `match: null`（不做文本解析） | `getNetlist` ✅；`getNetlistFile` ⚠️ |
 | `run_drc`（target: schematic） | `sch_Drc.check`（beta）；前置 v4.1.118+ `sch_Document.waitForAllDocsConsistent`（仅原理图激活时可用） | ✅ check；等待改「读结果重试」 |
-| `run_drc`（target: pcb） | v4.1.93+ `pcb_Drc.checkDetailed`；上次结果 `pcb_Drc.getDrcResult`（beta）；规则基线 `pcb_Drc.getCurrentRuleConfiguration` | 回退 `pcb_Drc.check`，再归一化 |
+| `run_drc`（target: pcb） | v4.1.93+ `pcb_Drc.checkDetailed`；`INCOMPLETE_RESULT` → `CHECK_INCOMPLETE` 失败；其它失败回退 `pcb_Drc.check`；规则基线 `pcb_Drc.getCurrentRuleConfiguration` | 回退 `pcb_Drc.check`，再归一化 |
 | `get_unrouted` | `pcb_Document.getRatlines`（beta，分页）+ `getCalculatingRatlineStatus` / `startCalculatingRatline` | ⚠️ 探测 → ❌ `UNSUPPORTED_IN_VERSION` |
 
 ### 6.10 `eda_export`
