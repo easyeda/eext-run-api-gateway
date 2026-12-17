@@ -90,8 +90,99 @@ export async function callMethod(eda: any, objPath: string, method: string, args
 	return await node[method](...args);
 }
 
+/** 桌面客户端判定：浏览器版缺少系统接口，部分渲染 API 会阻塞渲染进程 */
+export function isDesktopEdition(eda: any): boolean {
+	try {
+		return !!eda?.sys_Environment?.isClient?.();
+	}
+	catch {
+		return false;
+	}
+}
+
+/** 3.x 编辑器（v3.2 浏览器版的部分接口会阻塞渲染进程） */
+export function isLegacyEditor(eda: any): boolean {
+	try {
+		const version = String(eda?.sys_Environment?.getEditorCurrentVersion?.() || '');
+		const major = Number.parseInt(version.split('.')[0] || '', 10);
+		return Number.isFinite(major) && major < 4;
+	}
+	catch {
+		return false;
+	}
+}
+
+/**
+ * 3.x 浏览器版上会阻塞渲染线程、拖断桥接的接口族（Source 写通道 / 打开库条目编辑页 / 文档源码读取）。
+ * 3.2.217 实测：这些调用一进入就卡住主线程，连心跳定时器都不再触发，桥接 30s 后判定离线、任务 TASK_UNKNOWN，
+ * 浏览器版的服务调用也无法 abort —— 超时护栏救不回来，只能在调用前就绕开。
+ */
+export function legacyBrowserUnstable(eda: any): boolean {
+	return isLegacyEditor(eda) && !isDesktopEdition(eda);
+}
+
+/**
+ * 3.x 浏览器版实测会挂死的接口族：调用前直接拒绝，返回 UNSUPPORTED_IN_BROWSER。
+ * 这些调用一进入就阻塞渲染线程，定时器不再触发，超时护栏和画布回读都救不回来 —— 只能不调用。
+ */
+export function rejectOnLegacyBrowser(eda: any, api: string, alternative: string): void {
+	if (!legacyBrowserUnstable(eda)) {
+		return;
+	}
+	throw new ToolError('UNSUPPORTED_IN_BROWSER', `${api} blocks the EDA renderer thread on 3.x browser editions (verified on 3.2.217) and cannot be aborted — calling it drops the bridge connection and wedges the runtime until the page is refreshed. ${alternative}`);
+}
+
 export function sleep(host: Host, ms: number): Promise<void> {
 	return new Promise(resolve => host.setTimeout(() => resolve(), ms));
+}
+
+/**
+ * 给 EDA 接口调用加超时：3.2 浏览器版部分就绪接口（waitForDocumentReady / waitForReady）存在但永不 resolve，
+ * 直接 await 会把整个任务循环挂死。超时抛 TOOL_TIMEOUT；被放弃的原 promise 挂 catch 防止未处理拒绝。
+ */
+export async function withTimeout<T>(host: Host, work: Promise<T> | T, ms: number, label = 'EDA API call'): Promise<T> {
+	const promise = Promise.resolve(work);
+	promise.catch(() => undefined);
+	let timer: any = null;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = host.setTimeout(() => reject(new ToolError('TOOL_TIMEOUT', `${label} did not return within ${ms}ms; the EDA API may be hanging in this version`)), ms);
+			}),
+		]);
+	}
+	finally {
+		if (timer !== null) {
+			host.clearTimeout(timer);
+		}
+	}
+}
+
+/** 就绪等待带超时：返回 true 表示在 ms 内完成（成功或抛错），false 表示超时或失败 */
+export async function settleWithin(host: Host, work: () => any, ms = 8000): Promise<boolean> {
+	let promise: Promise<any>;
+	try {
+		promise = Promise.resolve(work());
+	}
+	catch {
+		return false;
+	}
+	promise.catch(() => undefined);
+	let timer: any = null;
+	try {
+		return await Promise.race([
+			promise.then(() => true, () => false),
+			new Promise<boolean>((resolve) => {
+				timer = host.setTimeout(() => resolve(false), ms);
+			}),
+		]);
+	}
+	finally {
+		if (timer !== null) {
+			host.clearTimeout(timer);
+		}
+	}
 }
 
 export interface PollOptions<T> {
@@ -104,7 +195,18 @@ export interface PollOptions<T> {
 export async function poll<T>(host: Host, options: PollOptions<T>): Promise<T> {
 	const started = Date.now();
 	for (;;) {
-		const step = await options.fn();
+		const remaining = Math.max(1000, options.timeoutMs - (Date.now() - started));
+		let step: { done: boolean; value?: T };
+		try {
+			// 单次探测也要有界：探测接口本身挂起时不能把整个轮询无限拖住
+			step = await withTimeout(host, options.fn(), Math.min(remaining, 15000), 'poll step');
+		}
+		catch (error) {
+			if (!(error instanceof ToolError) || error.code !== 'TOOL_TIMEOUT') {
+				throw error;
+			}
+			step = { done: false };
+		}
 		if (step.done) {
 			return step.value as T;
 		}

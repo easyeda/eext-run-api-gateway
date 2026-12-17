@@ -4,7 +4,7 @@
  */
 import type { ToolCtx } from './tool-kit';
 import { openDocumentByUuid } from './project';
-import { blobToBase64, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, sleep, ToolError } from './tool-kit';
+import { blobToBase64, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, settleWithin, sleep, ToolError } from './tool-kit';
 
 const MIME_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
 
@@ -75,10 +75,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					throw new ToolError('PREVIEW_FAILED', 'openPcb3DPreview returned no preview tabId');
 				}
 				if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-					try {
-						await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-					}
-					catch {
+					if (!await settleWithin(host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000)) {
 						warnings.push('waitForDocumentReady timed out; 3D model asset loading is outside its scope — retrying capture');
 					}
 				}
@@ -211,10 +208,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					warnings.push(`renderRegion needs the page open in the editor (${code || 'not active'}); opened "${pageItem.name}" and retried once`);
 					const tabId = await callMethod(eda, 'dmt_EditorControl', 'openDocument', [pageItem.uuid]);
 					if (tabId && has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-						try {
-							await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-						}
-						catch {
+						if (!await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000)) {
 							await sleep(ctx.host, 1000);
 						}
 					}

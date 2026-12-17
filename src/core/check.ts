@@ -6,7 +6,7 @@
  * unrouted 的 getRatlines 探测失败返回 UNSUPPORTED_IN_VERSION。
  */
 import type { ToolCtx } from './tool-kit';
-import { callMethod, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, requireDocType, sleep, ToolError } from './tool-kit';
+import { callMethod, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, rejectOnLegacyBrowser, requireDocType, sleep, ToolError } from './tool-kit';
 
 const COPPER_HINT = 'after move / delete / clearRouting copper must be rebuilt or DRC floods with false violations; eda_pcb add_pour / move_components / delete_primitives rebuild automatically — rebuild manually after hand-written edits before checking';
 
@@ -113,6 +113,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const strict = optionalArg(args, 'strict', false);
 			if (target === 'schematic') {
 				await requireDocType(eda, DOC_TYPE_SCHEMATIC_PAGE, 'schematic page');
+				// 3.2.217 浏览器版实测：sch_Drc.check 一进入就阻塞渲染线程，consumer 消失，结果永远拿不到
+				rejectOnLegacyBrowser(eda, 'sch_Drc.check', 'Run the schematic DRC in the desktop client; eda_check get_netlist and eda_schematic get_snapshot still work here.');
 				const warnings: string[] = [];
 				// 等待屏障：v4.1.118+ 且仅原理图激活时可用；PCB 激活时返回 ok:false, timeout:false（不可用不是超时）
 				if (has(eda, 'sch_Document', 'waitForAllDocsConsistent')) {
@@ -131,6 +133,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			if (target === 'pcb') {
 				await requireDocType(eda, DOC_TYPE_PCB, 'PCB');
+				// 同一画布 / 层接口族在 3.x 浏览器版会挂起（3.2.217 实测 get_stackup / sch_Drc 均如此），DRC 不再尝试
+				rejectOnLegacyBrowser(eda, 'pcb_Drc.check', 'Run the PCB DRC in the desktop client; eda_pcb get_snapshot still works here.');
 				const warnings: string[] = [COPPER_HINT];
 				if (has(eda, 'pcb_Drc', 'checkDetailed')) {
 					try {

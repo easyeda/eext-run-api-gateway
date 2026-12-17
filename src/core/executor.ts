@@ -242,7 +242,7 @@ export class EdaExecutor {
 			await client.request(`/v1/bridge/tasks/${task.id}/status`, { method: 'POST', body: { status: 'running' } }).catch(() => undefined);
 			this.activity(task, 'running');
 			try {
-				const raw = await this.execute(task);
+				const raw = await this.executeWithinDeadline(task);
 				const plain = toPlain(raw);
 				const json = JSON.stringify(plain);
 				if (json.length > MAX_RESULT_BYTES) {
@@ -266,6 +266,32 @@ export class EdaExecutor {
 			// 执行器自身出错（网络、桥接服务不可达等）：尽力回报，不重试
 			this.deps.host.log('warn', `任务 ${task.id} 处理失败`, describeError(error));
 			await finish('error', { error: { code: 'EXECUTOR_ERROR', message: describeError(error) } });
+		}
+	}
+
+	/**
+	 * 执行上限护栏：比桥接的任务超时早 2 秒收手。
+	 * 任务循环是串行 await 的，EDA 某个接口一旦永不 resolve（3.2 浏览器版的 waitForDocumentReady 等），
+	 * 整个长轮询就会停摆、后续所有调用 EDA_NOT_CONNECTED；到这里主动放弃并回报 TOOL_TIMEOUT，循环继续。
+	 */
+	private async executeWithinDeadline(task: Task): Promise<any> {
+		const declared = Number(task.timeoutMs);
+		const budgetMs = Math.max(5000, (Number.isFinite(declared) && declared > 0 ? declared : 120000) - 2000);
+		const work = this.execute(task);
+		work.catch(() => undefined);
+		let timer: any = null;
+		try {
+			return await Promise.race([
+				work,
+				new Promise<never>((_, reject) => {
+					timer = this.deps.host.setTimeout(() => reject(new ToolError('TOOL_TIMEOUT', `task did not return within ${budgetMs}ms: an EDA API call is likely hanging (on EDA 3.x browser editions readiness APIs such as waitForDocumentReady / waitForReady are known never to resolve). The task was abandoned so later tool calls can proceed; check the editor state (eda_context / eda_project get_status) before retrying writes`)), budgetMs);
+				}),
+			]);
+		}
+		finally {
+			if (timer !== null) {
+				this.deps.host.clearTimeout(timer);
+			}
 		}
 	}
 

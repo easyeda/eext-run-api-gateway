@@ -14,6 +14,8 @@ const PERMISSION_ID = 'edaAgentBridgePermission';
 const SETTINGS_TOPIC = 'easyeda-gateway.open-settings';
 const KEY_ACTION = 'hub.action.openSettings';
 const KEY_PANEL_TAB = 'hub.panel.tab';
+const PANEL_WIDTH = 240;
+const PANEL_HEIGHT = 56;
 
 let runtime: BridgeRuntime | null = null;
 let settingsSubscribed = false;
@@ -217,7 +219,7 @@ async function openPermissionHelp(): Promise<boolean> {
 }
 
 /**
- * 打开桥接入口：未配对时直接打开带引导的设置页；已配对时打开状态小窗。
+ * 打开桥接入口：总是打开状态小窗（未连接时也保留），设置页由菜单「设置...」或面板按钮打开。
  */
 export async function openPanel(intent?: string): Promise<boolean> {
 	if (intent === 'settings') {
@@ -228,16 +230,12 @@ export async function openPanel(intent?: string): Promise<boolean> {
 	if (!(await hasExternalPermission(runtime))) {
 		return openPermissionHelp();
 	}
-	const instance = ensureRuntime();
-	if (!instance?.client.token) {
-		// 第一次使用：不要只给一个「未连接」状态，直接打开带步骤的引导页
-		try {
-			await eda.sys_Storage.setExtensionUserConfig(KEY_PANEL_TAB, 'conn');
-		}
-		catch { /* ignore */ }
-		return openSettingsPage();
-	}
-	const ok = await eda.sys_IFrame.openIFrame('/iframe/index.html', 240, 56, PANEL_ID, {
+	// 未配对 / 未连接时也要打开状态小窗（「开启桥接」弹窗），
+	// 不要把它换成设置页：用户需要这个面板常驻查看状态、保持运行时在线；
+	// 引导页由面板里的状态按钮 / 设置按钮进入（默认停在「连接」标签）。
+	ensureRuntime();
+	const pos = panelTopRight();
+	const ok = await eda.sys_IFrame.openIFrame('/iframe/index.html', PANEL_WIDTH, PANEL_HEIGHT, PANEL_ID, {
 		title: text('AgentBridgeStatusTitle'),
 		maximizeButton: false,
 		minimizeButton: true,
@@ -247,11 +245,64 @@ export async function openPanel(intent?: string): Promise<boolean> {
 			onWindowButton(PANEL_ID, 'close');
 			return true;
 		},
+		// x / y 仅 EDA v4+ 生效；3.2 忽略这两个参数
+		x: pos.x,
+		y: pos.y,
 	});
 	if (ok) {
 		windowKinds.set(PANEL_ID, 'panel');
+		await placePanelTopRight();
+		return true;
 	}
-	return ok;
+	// 同 ID 的窗口已经存在（页面刷新后 EDA 会恢复上次打开的 iframe，或窗口被最小化 / 遮挡）时，
+	// openIFrame 直接返回 false；此时把已有窗口重新显示出来，否则点菜单看起来「没有反应」
+	const revealed = await revealIframe(PANEL_ID, 'panel');
+	if (revealed) {
+		await placePanelTopRight();
+	}
+	return revealed;
+}
+
+/** 状态小窗右上角坐标：默认居中会遮挡画布 */
+function panelTopRight(): { x: number; y: number } {
+	let viewportWidth = 0;
+	try {
+		viewportWidth = Number((globalThis as any).innerWidth) || 0;
+	}
+	catch { /* ignore */ }
+	if (!(viewportWidth > 0)) {
+		viewportWidth = 1440;
+	}
+	const margin = 16;
+	const top = 64;
+	return { x: Math.max(0, Math.round(viewportWidth - PANEL_WIDTH - margin)), y: top };
+}
+
+/** 已存在的状态小窗用 modifyIFrame 重新定位到右上角（4.1.102+ 可用） */
+async function placePanelTopRight(): Promise<void> {
+	try {
+		if (typeof eda.sys_IFrame?.modifyIFrame !== 'function') {
+			return;
+		}
+		const { x, y } = panelTopRight();
+		await eda.sys_IFrame.modifyIFrame(PANEL_ID, { x, y, width: PANEL_WIDTH, height: PANEL_HEIGHT });
+	}
+	catch { /* 不支持定位时保持默认位置 */ }
+}
+
+/** 把已存在的 iframe 窗口显示出来（openIFrame 对已存在 ID 返回 false） */
+async function revealIframe(id: string, kind: 'panel' | 'settings'): Promise<boolean> {
+	try {
+		if (typeof eda.sys_IFrame.showIFrame === 'function') {
+			const shown = await eda.sys_IFrame.showIFrame(id);
+			if (shown) {
+				windowKinds.set(id, kind);
+				return true;
+			}
+		}
+	}
+	catch { /* fall through */ }
+	return false;
 }
 
 /** 打开设置页（配对、MCP 配置、诊断） */

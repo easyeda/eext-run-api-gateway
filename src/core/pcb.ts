@@ -6,7 +6,7 @@
  */
 import type { ToolCtx } from './tool-kit';
 import { openDocumentByUuid, handle as projectHandle } from './project';
-import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, findDesignatorAttribute, finiteNumber, has, normalizePoints, ok, optionalArg, poll, polygonSource, requireArg, requireDocType, sleep, ToolError, withCommandGroup } from './tool-kit';
+import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, findDesignatorAttribute, finiteNumber, has, legacyBrowserUnstable, normalizePoints, ok, optionalArg, poll, polygonSource, rejectOnLegacyBrowser, requireArg, requireDocType, settleWithin, sleep, ToolError, withCommandGroup } from './tool-kit';
 
 async function requirePcb(ctx: ToolCtx): Promise<any> {
 	return await requireDocType(ctx.eda, DOC_TYPE_PCB, 'PCB');
@@ -258,7 +258,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	const action = String(args.action || '');
 	switch (action) {
 		case 'get_snapshot': {
-			await requirePcb(ctx);
+			const activeDoc = await requirePcb(ctx);
 			const warnings: string[] = [];
 			const components = (await resolveComponents(eda)).map(plainComponent);
 			const outlines = await outlineSources(eda);
@@ -273,7 +273,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					warnings.push(`failed to count ${label} (this version may lack that primitive class)`);
 				}
 			}
-			return ok(action, { components: components.slice(0, 200), componentTotal: components.length, outlines, outlineIds: ids, outlineCount: ids.length, counts }, warnings);
+			if (components.length === 0 && ids.length === 0 && Object.values(counts).every(count => count === 0)) {
+				// 3.2 实测：PCB 打开但不是当前显示的标签页时，快照会静默返回全空，容易被误判为「PCB 被清空」
+				warnings.push(`the PCB canvas reported no components, no outline and no tracks. Make sure the PCB tab is actually the active document in EDA — on the 3.2 browser edition get_snapshot can return an empty canvas when the PCB is open but not shown; activate it with eda_project open_page and re-run before concluding the PCB was cleared`);
+			}
+			return ok(action, { components: components.slice(0, 200), componentTotal: components.length, outlines, outlineIds: ids, outlineCount: ids.length, counts, activeDocument: { uuid: activeDoc?.uuid ?? null, name: activeDoc?.name ?? '', type: Number(activeDoc?.documentType ?? 0) } }, warnings);
 		}
 		case 'set_outline': {
 			await requirePcb(ctx);
@@ -303,6 +307,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const existingIds = existing.map(item => item.id);
 			if (existingIds.length > 0 && !replaceExisting) {
 				throw new ToolError('OUTLINE_EXISTS', 'a board outline already exists (polyline or independent line on layer 11); pass replaceExisting: true to delete it and recreate');
+			}
+			if (existingIds.length > 0 && replaceExisting && legacyBrowserUnstable(eda)) {
+				// 3.2.217 浏览器版实测：pcb_PrimitivePolyline.delete 挂起约 10 分钟，随后 consumer 消失；删除在浏览器版无法中止
+				throw new ToolError('UNSUPPORTED_IN_BROWSER', 'replacing an existing board outline is disabled on EDA 3.x browser editions: deleting the old layer-11 primitives blocks the renderer thread (verified on 3.2.217, ~10 min hang) and cannot be aborted. Delete the old outline in the EDA UI (or use the desktop client), then call set_outline again with replaceExisting: false');
 			}
 			const polygon = await callMethod(eda, 'pcb_MathPolygon', 'createPolygon', [source]);
 			let partial = false;
@@ -445,6 +453,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		}
 		case 'get_stackup': {
 			await requirePcb(ctx);
+			// 3.2.217 浏览器版实测：pcb_Layer.getStackup 只读调用也会挂起约 9 分钟并拖断 consumer
+			rejectOnLegacyBrowser(eda, 'pcb_Layer.getStackup', 'Read / edit the layer stackup in the desktop client; eda_pcb get_snapshot still works here.');
 			if (!has(eda, 'pcb_Layer', 'getStackup')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks pcb_Layer.getStackup (v4.1.93+)');
 			}
@@ -453,6 +463,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		}
 		case 'set_layers': {
 			await requirePcb(ctx);
+			// 与 get_stackup 同族层接口，3.x 浏览器版会挂起
+			rejectOnLegacyBrowser(eda, 'pcb_Layer.setTheNumberOfCopperLayers', 'Change the layer count in the desktop client; eda_pcb get_snapshot still works here.');
 			const count = finiteNumber(requireArg(args, 'count', action), 'count');
 			if (!Number.isInteger(count) || count < 2 || count > 32 || count % 2 !== 0) {
 				throw new ToolError('INVALID_PARAM', 'count must be an even number 2–32');
@@ -461,10 +473,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			await callMethod(eda, 'pcb_Layer', 'setTheNumberOfCopperLayers', [count]);
 			// 等待工程就绪：v4.1.79+ waitForReady / getReadyState；更早版本固定延迟后回读
 			if (has(eda, 'dmt_Project', 'waitForReady')) {
-				try {
-					await eda.dmt_Project.waitForReady();
+				if (!await settleWithin(host, () => eda.dmt_Project.waitForReady(), 8000)) {
+					warnings.push('dmt_Project.waitForReady did not return within 8000ms; reading the layers back now — verify with get_stackup / get_snapshot');
 				}
-				catch { /* 回读校验兜底 */ }
 			}
 			else {
 				warnings.push('this EDA lacks dmt_Project.waitForReady; falling back to a 2s delay before reading back');
@@ -477,6 +488,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		}
 		case 'set_stackup': {
 			await requirePcb(ctx);
+			// 与 get_stackup 同族层接口，3.x 浏览器版会挂起
+			rejectOnLegacyBrowser(eda, 'pcb_Layer.overwriteCurrentPhysicalStackingConfiguration', 'Change the stackup in the desktop client; eda_pcb get_snapshot still works here.');
 			// alpha 接口：运行时探测（4.1.128 类清单未见公开方法）
 			if (!has(eda, 'pcb_Layer', 'overwriteCurrentPhysicalStackingConfiguration')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version exposes no public physical stackup setter (overwriteCurrentPhysicalStackingConfiguration is alpha and hidden on most builds); modifyLayer only changes name / type / color, not thickness or material');
@@ -878,10 +891,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 						const boardName = await callMethod(eda, 'dmt_Board', 'createBoard', [schematicUuid]);
 						warnings.push(`created Board: ${String(boardName ?? '(unnamed)')}`);
 						if (has(eda, 'dmt_Project', 'waitForReady')) {
-							try {
-								await eda.dmt_Project.waitForReady();
-							}
-							catch { /* 回读确认兜底 */ }
+							await settleWithin(host, () => eda.dmt_Project.waitForReady(), 8000);
 						}
 					}
 				}
@@ -901,7 +911,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				components = await resolveComponents(eda);
 			}
 			if (components.length === 0) {
-				warnings.push('component readback is still empty right after importChanges; the PCB may still be refreshing — confirm with eda_pcb get_snapshot (and its netlist) before importing again, a second import duplicates parts');
+				// 伪成功防护：importChanges 返回 true 但 PCB 仍为空（3.2 浏览器版实测：画布写入不进 Source，
+				// 导入器看到空原理图）。不能报 applied:true，否则 Agent 会以为已同步继续布局。
+				throw new ToolError('IMPORT_EMPTY', `pcb_Document.importChanges reported ${String(imported)} but the PCB still has no components after readback. On EDA 3.x browser editions the schematic content created through canvas APIs (sch_PrimitiveComponent.create / sch_PrimitiveWire.create) lives only on the canvas and the importer, which reads project Source data, sees an empty schematic. Verify the schematic with eda_schematic get_snapshot (count the components on every page); if it is not empty, the import cannot see it in this environment — use the desktop client to transfer the design. Nothing was changed on the PCB, so a retry is safe once the cause is fixed`);
 			}
 			const designators = components.map(pickDesignator).filter(Boolean);
 			const duplicateDesignators = [...new Set(designators.filter((designator, index) => designators.indexOf(designator) !== index))];

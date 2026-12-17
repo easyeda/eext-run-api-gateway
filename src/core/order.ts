@@ -11,7 +11,7 @@
  */
 import type { ToolCtx } from './tool-kit';
 import { openDocumentByUuid } from './project';
-import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, requireDocType, ToolError } from './tool-kit';
+import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, rejectOnLegacyBrowser, requireDocType, ToolError } from './tool-kit';
 
 const URL_MAP: Record<string, { pcb: string; sch?: string }> = {
 	pcb: { pcb: 'getPcbOrderUrl' },
@@ -44,6 +44,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		throw new ToolError('UNKNOWN_ACTION', `eda_order does not support action ${action} (order_pcb / order_smt / order_components / order_layout)`);
 	}
 	const warnings: string[] = [];
+	// 参数校验必须在任何 EDA 调用之前：3.2 浏览器版的 URL 接口会挂起，先校验才能让 open:"yes" 这类负例返回 INVALID_PARAM 而不是掉线
+	const open = booleanArg(args, 'open', false);
+	const confirm = booleanArg(args, 'confirm', false);
 	// 下单是外部动作：第 1–3 条前置是文档约定（AGENT-SKILL / SERVER_INSTRUCTIONS），工具侧只保证不自动打开
 	if (await privateEdition(ctx)) {
 		warnings.push('private deployment (privateEdition: true): the order URL points to the JLC public-cloud order page and may not match the private environment — confirm before ordering');
@@ -111,7 +114,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		if (!placeMethod || !has(eda, path, placeMethod)) {
 			throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.${method} (v4.1.115+); no ${placeMethod || 'place*Order'} fallback either — order from the EDA menu or upgrade`);
 		}
-		if (!booleanArg(args, 'confirm', false)) {
+		if (!confirm) {
 			throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks the order URL APIs (v4.1.115+); the legacy ${placeMethod} only opens the in-EDA order dialog (no web page, no URL). To let the user finish in the dialog, pass confirm: true`);
 		}
 		await callMethod(eda, path, placeMethod, [false, true]);
@@ -122,13 +125,15 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			...warnings,
 		]);
 	}
+	// 3.2.217 浏览器版实测：pcb_ManufactureData.getPcbOrderUrl 挂起并拖断 consumer，URL 接口不可用
+	rejectOnLegacyBrowser(eda, `${path}.${method}`, 'The order URL APIs cannot run on this build — open the order page from the EDA menu or use the desktop client.');
 	const url = await callMethod(eda, path, method);
 	if (!url || typeof url !== 'string') {
 		// 检查不通过：ok:true + eligible:false（§3.3，不是执行失败）
 		return ok(action, { eligible: false, url: null, opened: false }, ['the order check failed or conditions unmet (e.g. no BOM / DRC not passing); run eda_check and eda_export first', ...warnings]);
 	}
 	let opened = false;
-	if (booleanArg(args, 'open', false)) {
+	if (open) {
 		if (!has(eda, 'sys_Window', 'open')) {
 			// 浏览器版 / 旧版没有 sys_Window.open：按约定报错，URL 放进 message 让用户自行打开
 			throw new ToolError('UNSUPPORTED_IN_BROWSER', `no sys_Window.open in this environment; the order page cannot be opened automatically. Order URL — open it yourself: ${url}`);

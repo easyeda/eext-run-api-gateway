@@ -96,7 +96,7 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
 | `DESIGNATOR_NOT_FOUND` / `DESIGNATOR_AMBIGUOUS` | 位号不存在/重复 | 用快照里的 `primitiveId` 指定 |
 | `CLASS_NOT_FOUND` / `METHOD_NOT_FOUND` | `eda_call` 的类/方法不存在 | 先用 `eda_api` 查证；查证后仍不存在即预期结果 |
 | `SCRIPT_ERROR` | `eda_script` 抛错 | 检查 message 里的 `line N:M` 是否指向脚本行 |
-| `TOOL_TIMEOUT` / `TASK_TIMEOUT` | 超时、结果未知 | 用 `eda_task` 按 `taskId` 查迟到结果，**不要盲目重试写操作** |
+| `TOOL_TIMEOUT` / `TASK_TIMEOUT` | 超时、结果未知（执行器会在桥接超时前约 2 秒放弃挂起的任务并回报 `TOOL_TIMEOUT`，之后工具仍可用） | 用 `eda_task` 按 `taskId` 查迟到结果，先确认编辑器状态再决定是否重试写操作，**不要盲目重试** |
 
 `isError: true` 的结果带 `taskId`。成功结果可能带 `warnings`：不是失败，但必须记录。
 
@@ -111,17 +111,22 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
 `eda_call`（版本查询 + 负例）、`eda_script`（环境探测 + 抛错 + 返回 Blob/File）。
 
 1. `eda_context` 记录环境。
-2. `eda_project create_project`：`name: "Gateway-Test-<年月日>"`（可加 `projectName`、`description`），
+2. `eda_project create_project`：`name: "Gateway-Test-<年月日>"`（可加 `projectName`、`description`、`teamUuid`），
    `withBoard` 用默认 true。**不要传 `fileFormat`**：在线模式与浏览器版的工程存云端，不支持选择工程文件格式；
    离线 / 半离线客户端才可按需传 `eprj3` / `eprj2`。断言返回的 `project.uuid` 非空，`board.schematicUuid` /
    `board.pcbUuid` / `board.pageUuid` 非空；**在线 / 浏览器版新建工程默认自带 Board + 原理图 + PCB + 面板，
    应返回 `createdBoard: false`，且 `documents` 里每类文档只有 1 个（不得重复建板子 / 原理图 / PCB）**；
+   **私有部署（如 EDA 3.2）可能没有个人工程空间**：首次调用返回 `PROJECT_CREATE_FAILED` 且消息列出可用团队时，
+   按提示用 `teamUuid` 在指定团队里再建一次（这是版本 / 环境门槛，不是工具缺陷，报告注明团队）；团队由测试自行选择
+   专属测试团队，不要往用户的正式团队工程里写；
+   等待接口（waitForReady 等）有 8s 上限：3.2 浏览器版可能等待超时并给出 warning，只要返回的 `project.uuid` / `board` 非空就不算失败；
+   若返回 `PROJECT_CREATE_TIMEOUT`（60s 未返回），先 `list_projects` 确认工程是否已在服务端创建，再决定是否重试，不得盲目重复创建；
    若返回 `UNSUPPORTED_IN_VERSION`，记 SKIP 并请用户手工建空工程（报告注明人工介入）。
-3. `eda_project get_status`：确认当前工程就是刚创建的工程；`list_projects` 能在列表里找到它；
+3. `eda_project get_status`：确认当前工程就是刚创建的工程（**不依赖活动文档**：即使刚建完工程没有活动文档，`project` 也必须非空，`documents` 用工程文件列表补全为 `active:false` 并带 warning；`ok:true` 且 `project:null`、`documents:[]`、`warnings:[]` 属伪成功，记 FAIL）；`list_projects` 能在列表里找到它；
    `open_project` 再打开一次（验证切换接口）。**深分页回归**：`list_projects` 用 `limit:50`、
    `offset:0/50/100/150` 连续翻页，每次后跟一次 `eda_context` 确认连接正常；返回应带 `hasMore` / `nextOffset`
    （截断时照 `nextOffset` 继续，不要重试同一页）；offset 150 也必须正常返回，出现 `TASK_UNKNOWN` /
-   `EDA_NOT_CONNECTED` 记 FAIL。
+   `EDA_NOT_CONNECTED` 记 FAIL（工程总数不足 150 时按实际 `total` 调页，不算失败）。
 4. `eda_api` + `eda_call`：调 `sys_Environment.getEditorCurrentVersion`；再分别用不存在的类、存在类+不存在方法，
    确认返回 `CLASS_NOT_FOUND` / `METHOD_NOT_FOUND`。
 5. `eda_script`：`return eda.sys_Environment.isClient()`；写一个 `throw new Error('boom')` 确认返回
@@ -133,17 +138,27 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
 
 **用到**：`eda_library` 全部 17 个 action、`eda_api`。
 
-1. `list_libraries` 取系统库与个人库 uuid。
+1. `list_libraries` 取系统库与个人库 uuid；**私有部署（如 EDA 3.2）可能没有个人库**，列表里没有 personal 属正常。
 2. `search_devices`：系统库搜 LDO（`scope:"system"`）、`scope:"personal"` 各一次；`batch_search_devices`
    多关键词（如 `["AMS1117","0603","0805"]`）一次查；`search_footprints` 搜 `0603` / `SOT-23-5`；
    `search_models3d` 搜一个器件。
+   - 没有个人库时 `scope:"personal"` 必须返回 `LIBRARY_UNAVAILABLE`，**不得 `ok:true` 返回系统库器件**（伪成功记 FAIL）。
+   - 用一个不存在的 `libraryUuid`（例如全 0 的 uuid）再查一次：必须返回 `LIBRARY_UNAVAILABLE`（库不存在或当前账号不可见）；
+     `ok:true` + `count:0` 属伪成功，记 FAIL。
+   - `batch_search_devices` 在接口不可用（3.2 私有部署实测 `offline mode is not supported yet`）时应逐词降级搜索并带 warning；
+     返回 `SEARCH_FAILED` 记 FAIL。降级通道没有总数，`total: null` 属正常（`count` 是页大小），不得把页大小当总数。
 3. 选型：确定 U1、C1、C2、R1、LED1 的库器件。对选中的器件 `get_source` 看源码；读回的 `DOCHEAD`
    uuid 必须与请求条目一致（不一致工具应报 `SOURCE_MISMATCH`，记录为通过）。
+   3.x 浏览器版应在**发起任何 `getDocumentSource` 调用之前**直接报 `SOURCE_READ_FAILED`（打开编辑页和 `getDocumentSource`
+   本身都会阻塞渲染线程并拖断桥接，工具已整体禁用）；返回应很快（秒级），若调用后挂起 / 连接掉线
+   （`TASK_UNKNOWN` / `EDA_NOT_CONNECTED`）记 FAIL。
 4. 把需要编辑的系统器件 `copy_entry` 到个人库（**浏览器版**返回 `UNSUPPORTED_IN_BROWSER`——
    `lib_*.copy` 会阻塞渲染器并拖断扩展连接，属运行时限制，记 SKIP；改用 `create_symbol` /
    `create_footprint` / `create_device` 自建，或桌面客户端再验证复制）；对副本 `modify_entry` 改描述（描述用顶层 `description`；其余属性键见工具 schema，工具会逐项回读，未落库报 `MODIFY_FAILED`）、`update_source` 回写相同内容
    （工具**无论接口返回什么都回读比对**：内容未变化返回 `ok` + `updated:false` + `unchanged:true` + warning，属正常，不要重试；
    改了内容但回读仍是旧值必须返回 `UPDATE_FAILED`，返回 `ok` 即记 FAIL）。
+   3.x 浏览器版会跳过写前比较与回读校验（`getDocumentSource` 阻塞渲染线程），返回 `verified:false` + warning 属预期，
+   需再用 `getGeometry` / `render_entry` 确认几何；出现挂起 / 掉线记 FAIL。
 5. 若需要自建器件：`create_symbol` / `create_footprint` / `create_device`，再用 `bind_footprint` 绑定；
    用 `wizard` 生成封装后工具会先保存编辑页再关闭（返回 `saved`）；`saved:true` 时紧接着 `get_source`
    必须读得到源码（回归项：未保存过的封装只有打开编辑页才可读，曾导致 `SOURCE_READ_FAILED`）；
@@ -165,11 +180,19 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
 1. `open_page` 打开 `create_project` 返回的 `board.pageUuid`（按 name 或 uuid；名称以 `get_status` 的 pages 为准），
    `set_page_size` 设 A3 或 A4。若图页是 `createSchematicPage` 新建的（titleBlockData 为空），会返回
    `PAGE_TITLE_BLOCK_NOT_READY`——这是平台限制，记录后继续，不算失败。
+   **`ready:false` + warning**：3.2 浏览器版 `waitForDocumentReady` 存在但可能永不 resolve，工具限时 8s 后返回 `ready:false`，
+   此时用 `eda_context` / `get_status` 确认目标页已激活后继续，不算失败；若仍返回 `TASK_UNKNOWN` 或之后调用报 `EDA_NOT_CONNECTED`，记 FAIL。
 2. `place_component` 放置全部器件（A4 画布约 1170×825，单位 10mil，器件分散摆放）。工具会自动从库解析
    器件名并解析 projectId / schematicName / pageName；Source 分支失败会降级画布 create，返回值里保留 warning。
+   **3.x 浏览器版**不尝试 Source 通道（`sch_SourcePrimitiveComponent.add` 会阻塞渲染线程），直接走画布 create 并带 warning——
+   返回 `via:"canvas"` + warning 属正常；若挂起（30s 后 `TASK_UNKNOWN`）或之后调用报 `EDA_NOT_CONNECTED` 记 FAIL，
+   并记录为该版本画布放置也不可用（平台限制）。
 3. `move_components` 调整一次位置（验证移动接口）。
 4. `add_wires` 连接：U1.VIN–C1、U1.VOUT–C2、U1.GND–C1/C2.GND、R1–LED1 等；水平/垂直走线，端点落在引脚上。
    优先走 Source 通道（`projectId` / `schematicName` / `pageName` 自动从活动图页反查）；返回 `via:"source"` 表示走 Source。
+   **3.x 浏览器版**跳过 Source、走 `sch_PrimitiveWire.create`（`via:"canvas"` + warning）属正常；挂起或掉线记 FAIL。
+   同网络导线会并入已有 primitive，工具的图元计数回读可能不变：此时应带 warning、`verified:false`，**不得**报 `WIRE_FAILED`；
+   用 `get_netlist` 复核是否真的连上（r4 曾把已写入的线误报为 `WIRE_FAILED`）。
    Source 不做吸附：返回 `net: null` + warning 表示这条线没连上网络，必须按 `get_snapshot` 的引脚坐标精确重画。
 5. `add_net_label` 给网络命名（`VIN`、`3V3`、`LED_A`）；`add_net_flag` 放电源（VIN/3V3）与地（GND）标志。
    标签不吸附：只有落在导线 / 引脚端点上才并网，返回的 warning 会提示这一点；连续快速创建可能滞后，
@@ -188,6 +211,8 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
 1. `get_netlist`（格式 `Protel2`）：确认 `VIN` / `3V3` / `GND` / `LED_A` 都存在，且每个网络 ≥2 个引脚。
    空网表会返回 `ok:true` + `empty:true` + warning（只有 `PROTEL NETLIST 2.0` 这类格式头也算空，说明还没有引脚连上网络），按失败处理并回 P2 修正。
 2. `run_drc`（`target:"schematic"`）：`errorCount` 必须为 0；warnings 逐条记录。
+   **3.x 浏览器版**该动作直接返回 `UNSUPPORTED_IN_BROWSER`（`sch_Drc.check` 实测挂起 44s 并拖断 consumer），
+   记录为平台限制（SKIP），不要重试；原理图 DRC 改在桌面客户端验证。
 
 **验收**：网表与设计一致；原理图 DRC 0 错误。若网表缺网络，回 P2 修正后重跑（最多两轮）。
 
@@ -199,15 +224,24 @@ set_layers / set_stackup`。
 1. 先用 `eda_pcb import_changes` 把原理图变更同步到 PCB（原理图 → PCB 的方向）。`eda_schematic import_changes`
    是**反向**（PCB → 原理图）的**全量重导**，会替换原理图侧导线 / 标签：只在确需从 PCB 拉回变更时使用，
    调用后检查返回的 `netsBefore / netsAfter / wiresBefore / wiresAfter` 与 warning，再用 `get_netlist` 复核。
-   确认 PCB 出现全部位号。工具导入后会自动轮询回读；若 `componentCount` 仍为 0 并带
-   warning，**不要立刻重导**（会复制器件），先 `get_snapshot` 确认。
-2. `get_snapshot`：核对器件数与原理图一致，记录 `outlineIds`、`counts`。
+   导入前先 `save_document` 保存原理图：导入器读已保存的工程源数据，未保存的画布改动不会导入（r4 实测新放的 U2 未同步）。
+   确认 PCB 出现全部位号。工具导入后会自动轮询回读；若仍为 0 个器件，现在会直接报 `IMPORT_EMPTY`
+   （不再返回 `applied:true` 的伪成功），**不要重导**：先 `get_snapshot` 确认 PCB 确实为空，再用 `eda_schematic get_snapshot`
+   核对原理图内容。导入器读的是**已持久化**的工程源数据：3.x 浏览器版的画布改动必须先 `save_document` 保存原理图，
+   否则新器件不会导入（3.2 r4 实测：保存后 5 个画布器件成功导入，未保存的 U2 未导入）。这是流程约束，不是平台限制。
+2. `get_snapshot`：核对器件数与原理图一致，记录 `outlineIds`、`counts`、`activeDocument`。
+   当前激活文档不是 PCB 时返回 `DOC_NOT_ACTIVE`——这是正常拒绝（所有 pcb 写操作同样如此），用 `open_page` 激活 PCB 后重试；
+   激活了 PCB 仍返回全空时，才看 warnings：3.2 浏览器版 PCB 打开但未显示时快照可能全空，
+   不要据此判定 PCB 被清空。
 3. `set_outline` 画 30×20 mm 矩形；再以 `replaceExisting: true` 重画 32×22 mm（验证 `deletedIds` 与 `outlineIds`）。
+   **3.x 浏览器版**已有板框时 `replaceExisting: true` 直接返回 `UNSUPPORTED_IN_BROWSER`（删除 layer-11 图元实测挂起 ~10 分钟），
+   记录为平台限制（SKIP）；确需替换时在 EDA 界面删旧板框后传 `replaceExisting:false`。
    板框两种形态都合法：`createdAs:"polyline"`（闭合折线）或 `createdAs:"lines"`（板框层独立直线）；
    调用后 `outlineIds` 必须非空，否则工具应报 `OUTLINE_FAILED`。
 4. `get_stackup` 读层叠；`set_layers` 设 2 层；`set_stackup` 设板厚 1.6 mm：必须把 `get_stackup` 返回的整份 layers 数组
    改掉对应条目的厚度后再提交；只传 `thickness` 会返回 `INVALID_PARAM`（属预期，记通过）。回读与写前一致时工具带 warning，
    要如实记录是否真的改成 1.6 mm（若签名不同按 `eda_api` 结果调用）。
+   **3.x 浏览器版**三个层接口都直接返回 `UNSUPPORTED_IN_BROWSER`（`get_stackup` 实测挂起 ~9.4 分钟），记录为平台限制（SKIP）。
 
 **验收**：PCB 器件与原理图一一对应；板框唯一且尺寸正确；2 层；`set_outline` 返回的 `deletedIds`
 与替换前 `outlineIds` 一致。
@@ -242,7 +276,8 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
 
 1. `get_snapshot`：每个组件 `primitiveId` 非空（无位号的电源标志 / 端口在 `otherPrimitives` 里，不算器件）；
    `outlineIds` 唯一；`counts` 含铺铜/导线/过孔。
-2. `run_drc`（`target:"pcb"`）：`passed` 要求 `state:"passed"` 且 `totalCount:0`；`errorCount` 等于 `totalCount`；
+2. `run_drc`（`target:"pcb"`）：`passed` 要求 `state:"passed"` 且 `totalCount:0`；**3.x 浏览器版**直接返回
+   `UNSUPPORTED_IN_BROWSER`（与原理图 DRC 同族，实测挂起），记录为平台限制（SKIP）；`errorCount` 等于 `totalCount`；
    若返回 `incomplete:true`（`failedItems>0` / `state` 为 incomplete/checking/notChecked），视为「未完成」，不能记通过，重跑一次。
 3. `get_unrouted`：`unroutedCount` 必须为 0；不为 0 则回 P5 补线（最多两轮）。工具分页读全飞线，
    只在飞线计算处于 `inactive` 时启动一次计算；返回带「刚启动计算」warning 时等画布稳定后重跑一次再判定。
@@ -277,6 +312,8 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
    `open` / `confirm` 必须是布尔值，传 `"yes"` 这类字符串应返回 `INVALID_PARAM` 且**不得打开任何页面**（此项可直接验证）。
 2. `eda_task`：用 P0 中某个失败调用返回的 `taskId` 查一次；再用不存在的 id 查一次，确认返回
    `state:'unknown'` 而不抛异常。
+   **3.x 浏览器版**的 4 个下单 action 在参数校验后返回 `UNSUPPORTED_IN_BROWSER`（制造数据 URL 接口实测挂起），
+   记录为平台限制（SKIP）；`open:"yes"` 仍必须先返回 `INVALID_PARAM` 且不调用任何 EDA 接口——若它变成掉线即记 FAIL。
 
 **验收**：4 个 URL；任务状态可查；没有任何外部下单动作。
 
@@ -286,6 +323,8 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
 
 1. `save_document` 分别用原理图 / PCB 的 `uuid` 保存（返回的 `target` 必须与请求文档一致）；保存后再取一次快照确认内容仍在。
 2. `close_document` 用 `uuid` 关闭测试中打开的临时文档（返回的 `uuid` 必须与请求一致，保留工程本身，按用户要求处理）。
+   **3.x 浏览器版**直接返回 `UNSUPPORTED_IN_BROWSER`（`closeDocument` 实测挂起 31s+ 并拖断 consumer），
+   记录为平台限制（SKIP），并提示用户在 EDA 界面关页；出现挂起 / 掉线记 FAIL。
 3. 生成报告（第 8 节），清理输出目录中的过程文件（报告与最终交付物保留）。
 
 **验收**：工程保存成功；报告齐全。

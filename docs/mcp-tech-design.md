@@ -10,13 +10,13 @@
 | 工具 | 功能点 |
 |---|---|
 | `eda_context` | 一次返回：`runtime`（desktop/browser）、EDA 版本、`isClient`/`isWeb`、`privateEdition`/`edition`、`mode`、`capabilities`（systemApi/saveFile）、画布 `selection`、环境 `note`；无参数 |
-| `eda_project` | `get_status`（当前工程 / 已打开文档与激活 tabId / 图页列表 / Board 关联）、`list_projects`（多团队工程列表，`limit` 默认 200、单次上限 200，更多用 `offset` 分页，返回 `offset` / `limit` / `total` / `hasMore` / `nextOffset`；只读本页工程属性、深 offset 不扫前缀，15s 预算截断后照 `nextOffset` 继续；每 10 项让出一次事件循环；单工程读取失败只告警继续）、`create_project`（从 0 建工程，创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board）、`open_project`（按名称 / UUID）、`open_page`（优先按 `uuid`，再按名称开图页）、`save_document` / `close_document`（可按 `uuid` 指定文档，内置 persist 等待） |
+| `eda_project` | `get_status`（当前工程 / 已打开文档与激活 tabId / 图页列表 / Board 关联）、`list_projects`（多团队工程列表，`limit` 默认 200、单次上限 200，更多用 `offset` 分页，返回 `offset` / `limit` / `total` / `hasMore` / `nextOffset`；只读本页工程属性、深 offset 不扫前缀，15s 预算截断后照 `nextOffset` 继续；每 10 项让出一次事件循环；单工程读取失败只告警继续）、`create_project`（从 0 建工程，创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board；**无个人工程空间的私有部署需传 `teamUuid`**）、`open_project`（按名称 / UUID）、`open_page`（优先按 `uuid`，再按名称开图页）、`save_document` / `close_document`（可按 `uuid` 指定文档，内置 persist 等待） |
 | `eda_api` | `query` 关键字检索（桥接侧应答）、命名空间总览、类方法列表、方法签名 / 参数 / 枚举 / 示例 |
 | `eda_library` | `list_libraries`（可用库列表）、`search_devices`（器件，scope：system / personal / all-user / library / project，支持 lcsc）、`batch_search_devices`（多关键词一次查，按词分组返回 total / offset 分页，v4.1.103+）、`search_footprints`（封装搜索）、`search_models3d`（3D 模型搜索）、`bind_footprint`、`bind_model3d`（器件 / 封装）、`copy_entry`（复制到工程库等可写库；浏览器版 `lib_*.copy` 阻塞渲染器并拖断连接，直接返回 `UNSUPPORTED_IN_BROWSER`，`allowUnstable: true` 可强行尝试）、`create_device / create_footprint / create_symbol`（骨架 + 符号 / 封装几何：标准封装走向导、异形走文档源码，贴图工作流）、`get_source / update_source`（读回 / 写回库条目文档源码）、`modify_entry`（名称 / 描述 / 参数等属性级）、`render_entry`（符号 / 封装渲染图，`getRenderImage`） |
 | `eda_call` | 单次 `eda.<className>.<method>(...args)`；`intent` 审计；`toPlain` 规范化；超 256KB 走 blobs 文件 |
 | `eda_script` | 异步函数体兜底（注入 `eda`）；多步编排 / 条件分支 / 几何计算；`__blob` 摘要；超时 120s；抛错返回 `SCRIPT_ERROR` 并带脚本行号 |
 | `eda_pcb` | `get_snapshot`（组件平铺 `getState_*`，带 `primitiveId` / `outlineIds` / `counts`）、`set_outline`（板框支持闭合 polyline 与板框层独立 line 两种形态；返回 `createdAs` / `deletedIds` / `outlineIds`，无新板框时报 `OUTLINE_FAILED`）、`add_pour`（动态铜）、`add_fill`（静态铜）、`get_stackup`、`set_layers`、`set_stackup`、`place_component`（放置库器件，pcb）、`move_components`（自动重建覆铜）、`route_tracks`（逐段 `pcb_PrimitiveLine.create`，返回 `primitiveIds`）、`start_auto_route`（默认 `optimization: 1`；0 导线自动重试一次）、`add_vias`、`set_designator`（位号文字位置 / 旋转）、`delete_primitives`（按图元所属类删除并回读校验，返回 `notFound`，自动重建覆铜）、`import_changes`（原理图 → PCB，重复位号告警）、`commit_command_group`（提交遗留命令组） |
-| `eda_schematic` | `get_snapshot`（含引脚）、`place_component`（放置库器件：Source add 自动解析 projectId / schematicName / pageName 并从库解析器件名，可传 `name` / `rotation` / `mirror` / `subPartName`；Source 失败降级画布 `sch_PrimitiveComponent.create`）、`move_components`、`add_wires`（Source add，端点不吸附，未连上网络的线返回 `net: null` + warning）、`add_net_label`、`add_net_flag`、`set_page_size`（A3 / A4）、`set_designator`（改名 + 位号文字 x / y / rotation）、`delete_primitives`、`import_changes`（PCB → 原理图） |
+| `eda_schematic` | `get_snapshot`（含引脚）、`place_component`（放置库器件：Source add 自动解析 projectId / schematicName / pageName 并从库解析器件名，可传 `name` / `rotation` / `mirror` / `subPartName`；Source 失败降级画布 `sch_PrimitiveComponent.create`；3.x 浏览器版跳过 Source、直接画布放置并带 warning）、`move_components`、`add_wires`（Source add，端点不吸附，未连上网络的线返回 `net: null` + warning；3.x 浏览器版跳过 Source、走画布 `sch_PrimitiveWire.create`）、`add_net_label`、`add_net_flag`、`set_page_size`（A3 / A4）、`set_designator`（改名 + 位号文字 x / y / rotation）、`delete_primitives`、`import_changes`（PCB → 原理图） |
 | `eda_check` | `get_netlist`（原始网表；`expect` 原样回传由 Agent 核对）、`run_drc`（schematic / pcb，结构化 violations）、`get_unrouted`（`getRatlines` 分页读全，`unroutedCount` / `truncated`） |
 | `eda_export` | 预设 `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist`（`export_bom` / `export_pick_place` 的 `format` 只能是 csv / xlsx；`export_netlist` 的 `format` = 网表类型，作 `getNetlistFile` 第二参数；非法 format 直接 `INVALID_PARAM`，浏览器版会拖断连接）+ `save_file`（任意返回文件接口落盘，类名大小写不敏感）；`overwrite`；浏览器版返回 base64 / blobs path |
 | `eda_task` | `taskId` 查任务状态（queued / dispatched / claimed / running / ok / error / rejected / timeout / unknown / expired）；响应丢失 / `TASK_TIMEOUT` 后取回迟到结果 |
@@ -96,6 +96,26 @@
 - 同一页面刷新 / 重装扩展后，旧运行时可能仍在线继续跑**旧代码**，于是同一工具在不同调用上表现不一致（实测：6 轮验收里约一半调用由上一版扩展执行）。
 - 排查方法：`GET /v1/status` 看 `clients[]`，确认只有当前页面一个在线运行时；验收测试开始前必须先确认。这不是桥接缺陷，不建议改成「只认最新运行时」——正常场景下多窗口并行是合法用法。
 
+### 2.8 3.x 浏览器版挂死接口（调用前拒绝，不做超时）
+
+3.2.217 私有部署浏览器版实测：部分接口一进入就阻塞渲染线程，`setTimeout` / 心跳全部停摆 → 桥接 30s 后判定离线、
+任务记 `TASK_UNKNOWN`，浏览器版又无法 abort，页面刷新前运行时一直卡住。**超时护栏（`withTimeout` / `settleWithin` /
+执行器 deadline）对这类阻塞一律无效**，唯一正确的做法是调用前识别并拒绝。
+
+- 判定：`legacyBrowserUnstable()`（编辑器主版本 < 4 且非桌面客户端，[tool-kit.ts](../src/core/tool-kit.ts)）；
+  工具用 `rejectOnLegacyBrowser()` 抛 `UNSUPPORTED_IN_BROWSER`，消息里说明实测版本、耗时与替代路径。
+- 已确认挂死（3.2.217 实测）：
+  `lib_*.getDocumentSource`、打开库条目编辑页、`sch_SourcePrimitiveComponent.add`、`sch_SourcePrimitiveWire.add`、
+  `sch_Drc.check`、`pcb_Drc.check`、`pcb_Layer.getStackup`、`pcb_Layer.setTheNumberOfCopperLayers`、
+  `pcb_Layer.overwriteCurrentPhysicalStackingConfiguration`、`pcb_PrimitivePolyline.delete`（板框替换路径）、
+  `pcb_ManufactureData.get*OrderUrl`、`dmt_EditorControl.closeDocument`。
+- 仍可用：`sch_PrimitiveComponent.create(device, x, y)`（放置）、`sch_PrimitiveWire.create(line, net)`；同网络导线会并入已有
+  primitive，画布图元计数不变不代表没写入（3.2 r4 实测网表已新增引脚），工具此时只给 warning + `verified:false`，不报 `WIRE_FAILED`
+  ——**导线必须按线段格式** `[[x1,y1,x2,y2], …]`，点对数组会抛 `create failed!`；画布写入异步生效，回读要等约 0.5s。
+  工具在这两条通道上按执行前后图元数量判定真实写入（画布接口会返回伪对象）。
+- 仍未测量、按普通路径执行的接口（`add_net_flag`、`delete_primitives`、`route_tracks`、`start_auto_route`、`add_pour`
+  等）一旦在真机验收中出现挂起，按同一约定加入清单，不要只加超时。
+
 ## 3. 工具设计
 
 ### 3.1 `eda_context`
@@ -133,15 +153,15 @@
 
 内部：
 
-- `get_status`：当前工程（名称 / UUID / 团队）、已打开文档与激活 tabId、图页列表（uuid / 名称）、Board 关联（原理图 ↔ PCB）
+- `get_status`：当前工程（名称 / UUID / 团队）、已打开文档与激活 tabId、图页列表（uuid / 名称）、Board 关联（原理图 ↔ PCB）。**不依赖活动文档**：始终尝试 `dmt_Project.getCurrentProjectInfo()`（3.2 浏览器版刚打开工程时可能没有活动文档但仍可读；读不到时再用活动文档的 `parentProjectUuid` 回读 `getProjectInfo`）。没有活动文档但工程可读时，`documents` 用工程文档列表补全为 `active: false` 并给 warning；没有活动文档也没有工程时也给出 warning——**绝不返回 `ok:true` 且 `project:null` / `documents:[]` 而不提示**
 - `list_projects`：`dmt_Team.getAllTeamsInfo()` → 每个 `team.uuid` 调 `getAllProjectsUuid(team.uuid)`（只取 uuid 列表，快）→ **只对本页 `offset..offset+limit` 的工程调 `getProjectInfo`**，不再从 0 扫到 offset（浏览器版逐条读 449 个工程要 60–90 秒，渲染器被占住超过桥接离线阈值会直接丢任务：实测 `offset:150` 报 `TASK_UNKNOWN` 并断连 20 秒）；`limit` 单次最大 200，按 15s 时间预算截断并返回 `nextOffset`（照它继续翻页，不要重试同一页），`total` 为范围内工程总数；每 10 项 `sleep` 20ms 让出事件循环，工程属性有 2 分钟缓存
 - `create_project`：
   - `dmt_Project.createProject(friendlyName, projectName?, teamUuid?, folderUuid?, description?, collaborationMode?, fileFormat?)` → 工程 uuid；`fileFormat` 只接受枚举值 `eprj3` / `eprj2`（不是成员名），其他值返回 `INVALID_PARAM`；**按 EDA 内置 API 文档（4.1.128 半离线实测：传 `eprj2` 生成 `.eprj2` 文件），`fileFormat` 仅在客户端半离线 / 全离线模式下生效**，在线模式与浏览器版工程存云端、格式由服务端决定，此时工具丢弃 `fileFormat`、不传给 `createProject`，并附 warning（不报错，工程照常创建）；API 不存在时 `UNSUPPORTED_IN_VERSION`，创建失败 / 无 uuid 返回 `PROJECT_CREATE_FAILED`
-  - 工程树异步刷新，先 `waitForReady()`（v4.1.79+，缺失时回读轮询）再回读 `getProjectInfo(uuid)`（15s）；`createProject` 不保证自动激活，未激活时 `openProject(uuid)` 切过去
+  - 工程树异步刷新，先 `waitForReady()`（v4.1.79+，缺失时回读轮询；**上限 8s**，3.2 浏览器版存在但可能永不 resolve，超时给 warning 转入回读）再回读 `getProjectInfo(uuid)`（15s）；`createProject` 不保证自动激活，未激活时 `openProject(uuid)`（30s 超时）切过去；`createProject` 本身 60s 未返回报 `PROJECT_CREATE_TIMEOUT`（工程可能已在服务端创建，先查 `list_projects` 再决定是否重试）
   - **新建工程后先读文档列表**（`dmt_Board.getAllBoardsInfo` / `dmt_Schematic.getAllSchematicsInfo` / `dmt_Pcb.getAllPcbsInfo` / `dmt_Panel.getAllPanelsInfo` / `dmt_Schematic.getAllSchematicPagesInfo`，最多轮询 12s 等异步刷新）：在线 / 浏览器版新建工程**默认就带一块 Board + 原理图 + PCB + 面板**，此时直接复用 `board.schematic` / `board.pcb`（及其图页），**不再调用 `createBoard`**，避免重复建板子 / 原理图 / PCB
   - `withBoard` 默认 `true`：仅当文档列表里没有任何板子 / 原理图 / PCB 时（部分离线客户端新建空工程），才 `dmt_Board.createBoard()` 自动带一对关联原理图 / PCB；随后按 `parentBoardName` 解析 `schematicUuid` / `pcbUuid`，按 `parentSchematicUuid` 解析 `pageUuid`；原理图没有图页时用 `dmt_Schematic.createSchematicPage(schematicUuid)` 补一个，保证后续画图有落点
-- `open_project`：按名称 / UUID 匹配 `dmt_Project.openProject`
-- `open_page`：`getAllSchematicPagesInfo()` / `getAllPcbsInfo()` 按名称取图页 UUID，再 `openDocument`
+- `open_project`：按名称 / UUID 匹配 `dmt_Project.openProject`；`waitForReady` 限时 8s，回读 `getCurrentProjectInfo` 轮询 30s（每步探测 15s 超时）
+- `open_page`：`getAllSchematicPagesInfo()` / `getAllPcbsInfo()` 按名称取图页 UUID，再 `openDocument`（30s 超时）；`waitForDocumentReady` **限时 8s**——3.2 浏览器版该方法存在但可能永不 resolve（页实际已激活），超时返回 `ready:false` + warning，不再卡死任务循环
 - `save_document`：不传 `uuid` 保存当前激活文档（`sch_Document.save()` / `pcb_Document.save()`）；传 `uuid` 时先把该图页 / PCB 打开并激活（图页 uuid 或原理图 uuid 均可，原理图取第一张图页），再按类型保存
 - `close_document`：不传 `uuid` 关闭当前激活文档；传 `uuid` 时先用 `openDocument(uuid)` 拿到 tabId 再 `closeDocument(tabId)`（关闭作用在标签页，不是激活文档）
 
@@ -186,6 +206,8 @@
 - 名称重复时返回候选列表，让 Agent 选择，不自动猜。
 - `create_project` 的 `fileFormat` 只对半离线 / 全离线客户端生效；在线模式与浏览器版工程存云端、格式由服务端决定，传了也不生效——工具忽略该参数并附 warning。离线模式下即使返回了工程 uuid 也不代表指定格式已落地，需核对生成文件扩展名（API 文档原话）。
 - `create_project` 的 `name`（friendlyName）必须唯一；重名 / 离线 / 只读时 `createProject` 返回空 uuid，工具报 `PROJECT_CREATE_FAILED`，不重试也不改去打开同名工程。
+- **无个人工程空间的部署**（3.2.217 私有部署实测：`getAllTeamsInfo` 只有团队、没有个人）`createProject` 必须显式传 `teamUuid`，否则返回空 uuid；工具支持 `teamUuid` 入参，未传且失败时把可用团队（名称 + UUID，最多 8 个）写进错误消息，由调用方决定在哪个团队建工程，不自动代选（3.2 验收 F-01）。
+- 3.2 浏览器版 `openProject` / `createProject` 后切工程可能阻塞渲染器超过桥接超时（实测约 55s 后 `TASK_UNKNOWN`），任务可能实际成功：先 `eda_task` 查迟到结果，不要盲目重开（3.2 验收 F-06，平台限制）。
 - 在线 / 浏览器版新建工程默认自带 Board + 原理图 + PCB + 面板，工具创建后先读文档列表并复用，**不会重复创建**；`withBoard: true` 只在工程没有任何板子 / 原理图 / PCB 时才调用 `dmt_Board.createBoard`（版本缺失时只给 warning，不静默伪造文档）。
 - 复用已有文档时，若 Board 的原理图 / PCB 还没解析出来（工程树异步刷新），工具会附 warning 并返回已找到的部分，不会为了补齐再建一套文档；原理图缺图页时才补一个图页。
 
@@ -272,8 +294,8 @@
 | scope | 搜索范围 | 实现 |
 |---|---|---|
 | `system` | 系统库 | `batchSearchDevices({ uid: 'lcsc' })`，3.2 回退 `search(key, systemLibraryUuid)` |
-| `personal` | 个人库 | `batchSearchDevices({ uid: 'mine' })`，3.2 回退 `search(key, personalLibraryUuid)` |
-| `all-user` | 所有非系统库（个人 + 团队 + 收藏等） | `batchSearchDevices({ uid: 'user' })` |
+| `personal` | 个人库 | `batchSearchDevices({ uid: 'mine' })`，3.2 回退 `search(key, personalLibraryUuid)`；**库不存在时报 `LIBRARY_UNAVAILABLE`** |
+| `all-user` | 所有非系统库（个人 + 团队 + 收藏等） | `batchSearchDevices({ uid: 'user' })`；回退通道只能搜个人库，没有个人库时报 `LIBRARY_UNAVAILABLE` |
 | `library` | 指定库 | `batchSearchDevices({ uid: libraryUuid })`，3.2 回退 `lib_Device.search(key, libraryUuid)` |
 | `project` | 工程库 | `batchSearchDevices({ uid: projectLibraryUuid })`，3.2 回退 `search(key, projectLibraryUuid)` |
 
@@ -281,7 +303,9 @@
 
 - 4.1.103+ 优先 `lib_Device.batchSearchDevices({ uid, queries: [{ wd, limit }] })`，返回按搜索词分组（器件在 `group.devices`），一次拿到详情和符号 / 封装
 - `batchSearchDevices` 抛错（全离线 / 冷启动 / 后端不可用）时降级到 `lib_Device.search` 并附 warning；`RESULT_MAPPING_FAILED` 不降级（结构变了，重试没有意义）
-- 3.2 / 旧版本：`lib_Device.search(key, libraryUuid, ...)`
+- 3.2 / 旧版本：`lib_Device.search(key, libraryUuid, ...)`；该接口一次只返回一页、没有总数，回退通道返回 `total: null`（`count` 是页大小），不拿页大小冒充总数
+- **库不存在不静默改搜**：3.2.217 私有部署实测 `getPersonalLibraryUuid()` 返回空值，旧实现会把它当成 `undefined` 传给 `search`，接口默认搜系统库并返回系统库器件（伪成功，3.2 验收 F-04）；现在 `resolveLibrary` 对空 UUID 直接报 `LIBRARY_UNAVAILABLE`；显式传入的 `libraryUuid` 也会先与 `lib_LibrariesList`（系统 / 个人 / 工程 / 收藏 / 全部库）回报的 uuid 比对，不在列表里同样报 `LIBRARY_UNAVAILABLE`（3.2 会静默搜索或返回空结果，产生 `ok:true` + `count:0` 的伪成功，3.2 验收 F-09）
+- **归属校验**：非 `system` 搜索命中条目的 `libraryUuid` 全部与请求库不符时报 `SEARCH_SCOPE_MISMATCH`，不把别的库的结果当成本库结果
 - `lcsc` 只在 `scope: "system"` 下有效；用 `getByLcscIds()`，失败 / 不可用时回退 `searchByProperties({ supplierId })` 并附 warning
 - **非系统库没有 LCSC 编号**，不要要求用户提供 C 编号，也不要按 C 编号过滤
 - 私有化部署环境 `getByLcscIds()` 不可用，必须走关键字搜索（工具自动回退）
@@ -294,9 +318,9 @@
 ```
 
 - `queries` 支持字符串数组或 `[{ wd, limit?, offset? }]`，最多 100 个词；`scope` / `libraryUuid` 语义与 `search_devices` 一致，`uid` 映射相同（lcsc / mine / user / owner UUID）
-- 只走 `batchSearchDevices`（v4.1.103+）：接口不存在返回 `UNSUPPORTED_IN_VERSION`（提示逐词调 `search_devices`），调用失败返回 `SEARCH_FAILED`，不逐词硬凑
-- 返回 `{ scope, queries: [wd...], total, count, groups: [{ wd, total, count, devices }] }`；`total` 是各词 `total` 之和，`count` 是本次实际返回条数，分页用 `offset`
-- 某个关键词 0 命中不是错误（`groups` 里该组 `devices: []`）；全部 0 命中附 warning
+- 4.1.103+ 优先 `batchSearchDevices`；接口不存在或调用失败（3.2.217 私有部署实测返回 `offline mode is not supported yet`）时**逐词降级到单次搜索**并附 warning，全部关键词都失败才抛第一个错误（不伪成功）
+- 返回 `{ scope, queries: [wd...], total, count, groups: [{ wd, total, count, devices }] }`；`total` 是各词 `total` 之和（回退通道没有总数，此时 `total: null`），`count` 是本次实际返回条数，分页用 `offset`
+- 某个关键词 0 命中不是错误（`groups` 里该组 `devices: []`）；全部 0 命中附 warning；单个关键词失败时该组带 `error: <code>` 并在 warnings 里说明
 
 返回（`search_devices` / `batch_search_devices` 的器件项统一为）：
 
@@ -569,8 +593,9 @@
 - `get_source`：优先 `lib_*.getDocumentSource(uuid, libraryUuid)`（返回 3.0 / efoo JSON 字符串）；返回空 / `undefined` 时（旧版本向导生成后未保存过的封装）
   自动 `openInEditor` + `waitForDocumentReady` → 再读一次 → `closeDocument` 关页，读到时带「该条目没有持久化源码」warning；仍为空报 `SOURCE_READ_FAILED`；
   缺失类方法时回退 `openInEditor` + `waitForDocumentReady` + `sys_FileManager.getDocumentSource()`（浏览器版没有 `sys_FileManager`，直接用类方法）
+  - **3.x 浏览器版整体禁用**：3.2.217 私有部署实测，`getDocumentSource` 本身一进入就阻塞渲染线程（不只打开编辑页），桥接 30s 后判定离线、任务变 `TASK_UNKNOWN`，浏览器版无法 abort，超时护栏也救不回来（3.2 验收 F-02）；工具按「编辑器主版本 < 4 且非桌面客户端」在**发起调用前**就报 `SOURCE_READ_FAILED`，并提示改读几何 / 用桌面客户端；3.x 桌面客户端仍按限时读取（8s）处理
   - 返回值形如 `{"type":"DOCHEAD",...}||{...,"uuid":"..."}`，**必须校验 DOCHEAD 里的 uuid 与请求条目一致**：实测会返回另一个符号的源码并伪装成功，不一致时报 `SOURCE_MISMATCH`，不要拿它改写
-- `update_source`：直接 `lib_*.updateDocumentSource(uuid, libraryUuid, source)`，**无论返回值是 true 还是 false 都回读比对**（4.1.128 实测：相同内容写回返回 `false`；真实修改有时返回 `true` 却未落库）。回读与提交内容一致时返回 `ok`（`updated` 取接口返回值，另带 `verified:true`；内容未变则 `unchanged:true` + warning，避免 Agent 反复重试 no-op）；回读与提交内容不一致一律报 `UPDATE_FAILED`（伪成功不再放过）；没有 `getDocumentSource` 无法回读时按接口返回值返回并带 `verified:false`
+- `update_source`：直接 `lib_*.updateDocumentSource(uuid, libraryUuid, source)`，**无论返回值是 true 还是 false 都回读比对**（4.1.128 实测：相同内容写回返回 `false`；真实修改有时返回 `true` 却未落库）。回读与提交内容一致时返回 `ok`（`updated` 取接口返回值，另带 `verified:true`；内容未变则 `unchanged:true` + warning，避免 Agent 反复重试 no-op）；回读与提交内容不一致一律报 `UPDATE_FAILED`（伪成功不再放过）；没有 `getDocumentSource` 无法回读时按接口返回值返回并带 `verified:false`；3.x 浏览器版跳过写前比较与回读校验（`getDocumentSource` 会阻塞渲染线程），写后返回 `verified:false` + warning，要求用 `getGeometry` / `render_entry` 确认
 - `kind` 只支持 `symbol` / `footprint`（器件条目本身没有文档源码）；`getDocumentSource` 与回退链路都缺失返回 `UNSUPPORTED_IN_VERSION`
 - `render_entry` 支持 `kind: symbol / footprint / device`（device 先 `lib_Device.get` 解析关联符号 / 封装再渲染，浏览器版取封装）；**浏览器版渲染 symbol 会阻塞渲染器并导致扩展掉线**，直接返回 `UNSUPPORTED_IN_BROWSER`（改用桌面客户端，或放置后 `eda_view take_screenshot`）；封装渲染在浏览器版只放行、不做保证
 - 写回后必须 `getGeometry` 回读 / `render_entry` 目检，`updateDocumentSource` 返回 `true` 不代表几何已生效
@@ -948,8 +973,9 @@ try {
 - `createBoard` 的 `schematicUuid` 必须是原理图实体 UUID；传图页 UUID 会返回 `undefined`
 - 已有关联 PCB 时不要重复 `createBoard`，否则会多出一块 Board
 - `importChanges` 返回 `true` 只表示调用成功；交互模式不代表用户已确认
-- 导入后工具轮询回读位号集合（最多 8 次 × 300ms）：**重复位号**（多见于原理图已删、PCB 残留的幽灵器件）会在 warnings 里列出，提示用 `delete_primitives` 按 `primitiveId` 删除后重跑，不自动删除；轮询结束仍为空时再给一条 warning，要求先用 `get_snapshot` 确认——不要立刻重导，第二次导入会复制器件
-- 返回 `{ applied, raw, componentCount, designators, netlist }`；`applied` 只在 `importChanges` 返回 `true` / `{ ok: true }` 时为真
+- 导入后工具轮询回读位号集合（最多 8 次 × 300ms）：**重复位号**（多见于原理图已删、PCB 残留的幽灵器件）会在 warnings 里列出，提示用 `delete_primitives` 按 `primitiveId` 删除后重跑，不自动删除
+- 轮询结束仍为 0 器件时抛 `IMPORT_EMPTY`，**不再返回 `applied:true` 的伪成功**（3.2 验收 F-14）：`importChanges` 返回 true 只代表调用成功，PCB 实际为空时 Agent 会误以为已同步继续布局。最常见原因是原理图有未保存改动——导入器读的是已持久化的工程源数据，`save_document` 后画布内容才进入 Source（3.2 r4 实测：保存后 5 个画布器件成功导入，未保存的 U2 未导入）——错误消息里说明该原因，不要重导（第二次导入会复制器件）
+- 返回 `{ applied, raw, componentCount, designators, netlist }`；`applied` 只在 `importChanges` 返回 `true` / `{ ok: true }` 且回读到器件时为真
 
 #### `commit_command_group`
 
@@ -1452,7 +1478,7 @@ pcb_ManufactureData.placeComponentsOrder(false, true)
 | `eda_library search_devices` 0 命中 | `devices: []` + warning，不报错 |
 | `eda_library search_devices` 返回记录全部无 uuid / name | `RESULT_MAPPING_FAILED`，不伪成功 |
 | `eda_library batch_search_devices` 多关键词 | 每个词一组 `total` / `count` / `devices`，`offset` 生效 |
-| `eda_library batch_search_devices` 接口缺失 / 调用失败 | `UNSUPPORTED_IN_VERSION` / `SEARCH_FAILED`，不逐词硬凑 |
+| `eda_library batch_search_devices` 接口缺失 / 调用失败（如 3.2 报 offline mode is not supported） | 逐词回退 `search_devices`，按词分组返回并带 warning；单查询分页无总数时 `total: null`；全部关键词都失败才抛第一个 `ToolError` |
 | `eda_library search_footprints` | 搜索封装，返回 libraryUuid |
 | `eda_library bind_footprint` | 器件封装绑定成功，回读一致 |
 | `eda_library bind_footprint` 系统库器件 | 提示先 copy 到可写库 |
@@ -1563,11 +1589,11 @@ pcb_ManufactureData.placeComponentsOrder(false, true)
 
 | action | 主通道 | v3.2 降级 |
 |---|---|---|
-| `get_status` | `dmt_Project.getCurrentProjectInfo` + `dmt_Schematic.getAllSchematicPagesInfo` / `dmt_Pcb.getAllPcbsInfo` + `dmt_Board.getCurrentBoardInfo` | ✅（Board 接口 ⚠️ 探测，缺失时 `board: null`） |
+| `get_status` | `dmt_Project.getCurrentProjectInfo`（无活动文档时也读）+ `dmt_Schematic.getAllSchematicPagesInfo` / `dmt_Pcb.getAllPcbsInfo` + `dmt_Board.getCurrentBoardInfo` | ✅（Board 接口 ⚠️ 探测，缺失时从工程文档列表反查；3.2 无活动文档返回 `documents` 列表 `active:false` + warning） |
 | `list_projects` | `dmt_Team.getAllTeamsInfo` → `dmt_Project.getAllProjectsUuid(teamUuid)` → `getProjectInfo` | ✅ |
-| `create_project` | `dmt_Project.createProject`（含 `fileFormat` 枚举 `eprj3` / `eprj2`；在线模式 / 浏览器版不传）+ `waitForReady` 回读 + `openProject` 激活 + 文档列表探测（`getAllBoardsInfo` / `getAllSchematicsInfo` / `getAllPcbsInfo` / `getAllPanelsInfo`，有文档直接复用）+ 无文档时才 `dmt_Board.createBoard`（`withBoard` 默认 true）+ `createSchematicPage` 兜底 | 版本缺 `createProject` → `UNSUPPORTED_IN_VERSION`；`createBoard` 缺失只给 warning；就绪等待改回读轮询；在线模式 `fileFormat` 忽略 + warning；文档列表接口缺失时退化为建 Board |
+| `create_project` | `dmt_Project.createProject`（含 `fileFormat` 枚举 `eprj3` / `eprj2`；在线模式 / 浏览器版不传；60s 超时 → `PROJECT_CREATE_TIMEOUT`）+ `waitForReady`（8s 上限）+ 回读 `getProjectInfo`（15s） + `openProject`（30s 超时）激活 + 文档列表探测（`getAllBoardsInfo` / `getAllSchematicsInfo` / `getAllPcbsInfo` / `getAllPanelsInfo`，有文档直接复用）+ 无文档时才 `dmt_Board.createBoard`（`withBoard` 默认 true）+ `createSchematicPage` 兜底 | 版本缺 `createProject` → `UNSUPPORTED_IN_VERSION`；`createBoard` 缺失只给 warning；就绪等待超时给 warning 改回读轮询；无个人工程空间需传 `teamUuid`；在线模式 `fileFormat` 忽略 + warning；文档列表接口缺失时退化为建 Board |
 | `open_project` | `dmt_Project.openProject`；就绪等待 v4.1.79+ `waitForReady` / `getReadyState`（beta，轮询友好） | 就绪等待改轮询 `getCurrentProjectInfo` |
-| `open_page` | 图页 UUID → `dmt_EditorControl.openDocument`；v4.1.79+ `waitForDocumentReady` | ✅ 接口本身；就绪改 `eda_context` 确认 |
+| `open_page` | 图页 UUID → `dmt_EditorControl.openDocument`（30s 超时）；v4.1.79+ `waitForDocumentReady`（8s 上限） | ✅ 接口本身；3.2 索引含 `waitForDocumentReady` 但实测永不 resolve → 8s 后返回 `ready:false` + warning，用 `eda_context` / `get_status` 确认 |
 | `save_document` | `sch_Document.save` / `pcb_Document.save` | ✅ |
 | `close_document` | 落盘等待 v4.1.106+ `sch_SourceDocument.waitForPersistReady` / `getPersistState`（beta） | 跳过等待 + warning；工程级关闭接口未见公开方法 ⚠️，第一版实现为逐个 `closeDocument` 已打开文档，探测不到整体关闭就部分完成 |
 
@@ -1584,7 +1610,7 @@ pcb_ManufactureData.placeComponentsOrder(false, true)
 |---|---|---|
 | `list_libraries` | `lib_LibrariesList.getSystemLibraryUuid` / `getPersonalLibraryUuid` / `getProjectLibraryUuid` / `getFavoriteLibraryUuid` / `getAllLibrariesList` | ⚠️ 逐个探测 |
 | `search_devices` | v4.1.103+ `lib_Device.batchSearchDevices({ uid, queries })` | 回退 `lib_Device.search(key, libraryUuid)` ✅ |
-| `batch_search_devices` | `lib_Device.batchSearchDevices({ uid, queries: [{ wd, limit, offset }] })`（v4.1.103+，最多 100 词） | ❌ → `UNSUPPORTED_IN_VERSION`（提示逐词 `search_devices`） |
+| `batch_search_devices` | `lib_Device.batchSearchDevices({ uid, queries: [{ wd, limit, offset }] })`（v4.1.103+，最多 100 词） | 回退逐词 `lib_Device.search`（3.2.217 实测 batch 接口报 offline mode is not supported；每组带 warning，`total: null`） |
 | `search_devices`（`lcsc` 参数） | `lib_Device.getByLcscIds` | ⚠️ / `searchByProperties` |
 | `search_footprints` | `lib_Footprint.search` / `searchByProperties` | ⚠️ 探测（基线大概率 ✅） |
 | `search_models3d` | `lib_3DModel.search` | ⚠️ 探测 |

@@ -5,7 +5,7 @@
  * 新建器件不在本工具（eda_library place）。
  */
 import type { ToolCtx } from './tool-kit';
-import { callMethod, currentDocument, DOC_TYPE_SCHEMATIC_PAGE, findDesignatorAttribute, finiteNumber, has, normalizePoints, ok, optionalArg, requireArg, requireDocType, sleep, ToolError } from './tool-kit';
+import { callMethod, currentDocument, DOC_TYPE_SCHEMATIC_PAGE, findDesignatorAttribute, finiteNumber, has, legacyBrowserUnstable, normalizePoints, ok, optionalArg, requireArg, requireDocType, settleWithin, sleep, ToolError, withTimeout } from './tool-kit';
 
 async function requireSch(ctx: ToolCtx): Promise<any> {
 	return await requireDocType(ctx.eda, DOC_TYPE_SCHEMATIC_PAGE, 'schematic page');
@@ -241,8 +241,13 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			const created: any[] = [];
 			const warnings: string[] = [];
-			// Source 通道（v4.1.83+）写工程源数据，不依赖画布；浏览器版画布 create 只返回伪对象
-			const useSource = has(eda, 'sch_SourcePrimitiveWire', 'add');
+			// Source 通道（v4.1.83+）写工程源数据，不依赖画布；浏览器版画布 create 只返回伪对象。
+			// 3.x 浏览器版的 Source 写通道会阻塞渲染线程（3.2.217 实测），必须在调用前绕开，不能靠超时护栏
+			const unstable = legacyBrowserUnstable(eda);
+			const useSource = !unstable && has(eda, 'sch_SourcePrimitiveWire', 'add');
+			if (unstable && has(eda, 'sch_SourcePrimitiveWire', 'add')) {
+				warnings.push('the Source wire channel is disabled on EDA 3.x browser editions (it blocks the renderer thread and drops the bridge); falling back to sch_PrimitiveWire.create');
+			}
 			const sourceContext = useSource ? await resolveSourceContext(ctx, args) : null;
 			for (const wire of wires) {
 				const points = normalizePoints(wire.points, 'wire.points', 2);
@@ -276,29 +281,35 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version has neither sch_SourcePrimitiveWire.add (v4.1.83+) nor sch_PrimitiveWire.create; cannot draw wires');
 				}
 				// 画布降级：create 在浏览器版返回伪对象，按导线数量回读判定是否真的写入
-				const before = await (async () => {
+				const countWires = async (): Promise<number> => {
 					try {
-						const ids = await eda.sch_PrimitiveWire.getAllPrimitiveId();
+						const ids = await withTimeout(ctx.host, eda.sch_PrimitiveWire.getAllPrimitiveId(), 5000, 'sch_PrimitiveWire.getAllPrimitiveId');
 						return Array.isArray(ids) ? ids.length : 0;
 					}
 					catch {
 						return -1;
 					}
-				})();
-				const result = await callMethod(eda, 'sch_PrimitiveWire', 'create', [points, net]);
-				const after = await (async () => {
-					try {
-						const ids = await eda.sch_PrimitiveWire.getAllPrimitiveId();
-						return Array.isArray(ids) ? ids.length : 0;
-					}
-					catch {
-						return -1;
-					}
-				})();
-				if (before >= 0 && after >= 0 && after <= before) {
+				};
+				const before = await countWires();
+				// 3.x 浏览器版的 create 要求内层数组是完整线段 [x1,y1,x2,y2]；点对数组 [[x,y],…] 会直接抛 create failed!
+				const line = unstable
+					? points.slice(1).map((point, index) => [points[index][0], points[index][1], point[0], point[1]])
+					: points;
+				const result = await withTimeout(ctx.host, eda.sch_PrimitiveWire.create(line, net), 15000, 'sch_PrimitiveWire.create');
+				if (unstable) {
+					// 画布写入异步生效，回读会滞后一拍
+					await sleep(ctx.host, 500);
+				}
+				const after = await countWires();
+				const countUnchanged = before >= 0 && after >= 0 && after <= before;
+				if (countUnchanged && !unstable) {
 					throw new ToolError('WIRE_FAILED', 'sch_PrimitiveWire.create returned without adding any wire (the browser edition canvas API returns a pseudo object); use the desktop client or upgrade to a version with sch_SourcePrimitiveWire.add (v4.1.83+)');
 				}
-				created.push({ primitiveId: result?.primitiveId ?? result ?? null, net: net || null, via: 'canvas' });
+				if (countUnchanged) {
+					// 3.2 实测：同网络的导线会并入已有 primitive，图元计数不变并不代表没写入（网表已新增引脚）
+					warnings.push(`wire #${created.length + 1}: the wire primitive count did not increase — EDA merges segments into an existing wire of the same net, or the write did not happen; confirm this connection with eda_check get_netlist before relying on it`);
+				}
+				created.push({ primitiveId: result?.primitiveId ?? result ?? null, net: net || null, via: 'canvas', verified: !countUnchanged });
 			}
 			return ok(action, { created, via: useSource ? 'source' : 'canvas' }, [...warnings, 'written wires are not verified connections: endpoints must land on pins; verify per-pin with eda_check({ action: "get_netlist" })']);
 		}
@@ -460,7 +471,12 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			const deviceName = String(args.name ?? device?.name ?? '');
 			// v4.1.83+ Source add 优先；更早版本 / 探测失败回退画布 create（§9.9）
-			if (has(eda, 'sch_SourcePrimitiveComponent', 'add')) {
+			// 3.x 浏览器版的 Source add 会阻塞渲染线程（3.2.217 实测），直接走画布通道
+			const unstable = legacyBrowserUnstable(eda);
+			if (unstable && has(eda, 'sch_SourcePrimitiveComponent', 'add')) {
+				warnings.push('the Source placement channel is disabled on EDA 3.x browser editions (it blocks the renderer thread and drops the bridge); using sch_PrimitiveComponent.create');
+			}
+			if (!unstable && has(eda, 'sch_SourcePrimitiveComponent', 'add')) {
 				try {
 					const sourceContext = await resolveSourceContext(ctx, args);
 					if (!deviceName) {
@@ -493,6 +509,30 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version has neither sch_SourcePrimitiveComponent.add (v4.1.83+) nor sch_PrimitiveComponent.create');
 			}
 			const component = device ?? { libraryUuid, uuid: deviceUuid };
+			if (unstable) {
+				// 3.2.217 实测 create(device, x, y) 可用（画布路径仅此三个参数）；旋转 / 镜像在浏览器版不应用
+				if (rotation !== undefined || args.mirror !== undefined) {
+					warnings.push('rotation / mirror are not applied on EDA 3.x browser editions (the canvas create path takes the device and its position only); adjust them in the EDA UI');
+				}
+				const countComponents = async (): Promise<number> => {
+					try {
+						const ids = await withTimeout(ctx.host, eda.sch_PrimitiveComponent.getAllPrimitiveId(), 5000, 'sch_PrimitiveComponent.getAllPrimitiveId');
+						return Array.isArray(ids) ? ids.length : 0;
+					}
+					catch {
+						return -1;
+					}
+				};
+				const before = await countComponents();
+				const created = await withTimeout(ctx.host, eda.sch_PrimitiveComponent.create(component, x, y), 15000, 'sch_PrimitiveComponent.create');
+				await sleep(ctx.host, 400);
+				const after = await countComponents();
+				if (before >= 0 && after >= 0 && after <= before) {
+					throw new ToolError('PLACE_FAILED', 'sch_PrimitiveComponent.create returned but the component count did not increase; verify the page with eda_schematic get_snapshot — the device may lack a symbol in its library');
+				}
+				const primitiveId = created?.getState_PrimitiveId?.() ?? created?.primitiveId ?? null;
+				return ok(action, { placed: true, via: 'canvas', x, y, name: deviceName || null, primitiveId, result: created ?? null }, warnings);
+			}
 			const result = await callMethod(eda, 'sch_PrimitiveComponent', 'create', [component, x, y, args.subPartName, rotation, args.mirror]);
 			const primitiveId = result?.getState_PrimitiveId?.() ?? result?.primitiveId ?? null;
 			if (!primitiveId) {
@@ -559,10 +599,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 				const tabId = await callMethod(eda, 'dmt_EditorControl', 'openDocument', [matched[0].uuid]);
 				if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-					try {
-						await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-					}
-					catch { /* 回读确认兜底 */ }
+					await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000);
 				}
 			}
 			const force = optionalArg(args, 'force', true);

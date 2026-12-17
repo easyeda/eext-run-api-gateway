@@ -136,9 +136,15 @@ export async function collectContext(eda: any): Promise<ContextSnapshot> {
 	const edition = isJlc ? 'jlc' : isInternational ? 'easyeda' : 'unknown';
 	const document = await attempt(() => eda.dmt_SelectControl.getCurrentDocumentInfo(), null as any);
 	const docType = document ? Number(document.documentType) : Number.NaN;
-	// 主页 / 空白页没有打开工程，调用 getCurrentProjectInfo 会抛 “Get an illegal project!”
-	const hasProject = !!document && docType !== -1 && docType !== 0;
-	const project = hasProject ? await attempt(() => eda.dmt_Project.getCurrentProjectInfo(), null as any) : null;
+	// 主页 / 空白页没有打开工程，调用 getCurrentProjectInfo 会抛 “Get an illegal project!”（attempt 吞掉）
+	// 3.2 浏览器版没有活动文档时也能读到当前工程，不能只看活动文档；再用文档的 parentProjectUuid 回读兜底
+	let project: any = null;
+	if (docType !== -1 && docType !== 0) {
+		project = await attempt(() => eda.dmt_Project.getCurrentProjectInfo(), null as any);
+	}
+	if (!project && document?.parentProjectUuid) {
+		project = await attempt(() => eda.dmt_Project.getProjectInfo(String(document.parentProjectUuid)), null as any);
+	}
 	let page: any = null;
 	let documentName = '';
 	if (docType === 1) {

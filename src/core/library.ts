@@ -6,7 +6,7 @@
  * getRenderImage 均 beta，运行时探测，失败返回 UNSUPPORTED_IN_VERSION。
  */
 import type { ToolCtx } from './tool-kit';
-import { blobToBase64, callMethod, has, ok, optionalArg, rejectSystemLibrary, requireArg, sleep, ToolError } from './tool-kit';
+import { blobToBase64, callMethod, has, isDesktopEdition, isLegacyEditor, legacyBrowserUnstable, ok, optionalArg, rejectSystemLibrary, requireArg, settleWithin, sleep, ToolError, withTimeout } from './tool-kit';
 
 /** 异常 → 可读文本：EDA 会抛出对象、字符串或 undefined，不能直接读 .message（浏览器版曾抛 `[object Object]`） */
 function errorText(error: any): string {
@@ -53,16 +53,6 @@ function findProperty(obj: any, key: string): { found: boolean; value: any } {
 	return { found: false, value: undefined };
 }
 
-/** 桌面客户端判定：浏览器版缺少系统接口，部分渲染 API 会阻塞渲染进程 */
-function isDesktopEdition(eda: any): boolean {
-	try {
-		return !!eda?.sys_Environment?.isClient?.();
-	}
-	catch {
-		return false;
-	}
-}
-
 /** 从 3.0 (efoo) 文档源码里取文档 uuid：`{"type":"DOCHEAD",…}||{"docType":…,"uuid":…}` */
 function documentSourceUuid(source: string): string | null {
 	const text = String(source || '');
@@ -78,14 +68,46 @@ function documentSourceUuid(source: string): string | null {
 	}
 }
 
+/** 收集 lib_LibrariesList 能报出的全部库 UUID：用于校验显式传入的 libraryUuid 是否真实存在 */
+async function knownLibraryUuids(eda: any): Promise<string[]> {
+	const out: string[] = [];
+	const add = (value: any) => {
+		if (value) {
+			out.push(String(value).toLowerCase());
+		}
+	};
+	for (const method of ['getSystemLibraryUuid', 'getPersonalLibraryUuid', 'getProjectLibraryUuid', 'getFavoriteLibraryUuid']) {
+		try {
+			add(await (eda.lib_LibrariesList as any)?.[method]?.());
+		}
+		catch { /* 该方法在当前版本不可用 */ }
+	}
+	try {
+		const others = await eda.lib_LibrariesList?.getAllLibrariesList?.();
+		for (const item of Array.isArray(others) ? others : []) {
+			add(item?.uuid ?? item?.libraryUuid);
+		}
+	}
+	catch { /* 该方法在当前版本不可用 */ }
+	return out;
+}
+
 /** scope / libraryUuid → 归属库 UUID（§4.4.2） */
 async function resolveLibrary(ctx: ToolCtx, scope: string, libraryUuid?: string): Promise<string> {
 	const { eda } = ctx;
+	// 空 UUID 不能当作「默认库」继续搜：3.2 私有部署常没有个人库，getPersonalLibraryUuid 返回空值，
+	// 若继续走 search，接口会静默搜索系统库并返回系统库器件（伪成功）
+	const requireUuid = (uuid: any, label: string, hint: string): string => {
+		if (!uuid) {
+			throw new ToolError('LIBRARY_UNAVAILABLE', `${label} is not available in this environment (${hint}); call eda_library list_libraries and pass scope: "library" + libraryUuid for a library that exists`);
+		}
+		return String(uuid);
+	};
 	switch (scope) {
 		case 'system':
-			return await callMethod(eda, 'lib_LibrariesList', 'getSystemLibraryUuid');
+			return requireUuid(await callMethod(eda, 'lib_LibrariesList', 'getSystemLibraryUuid'), 'the system library', 'getSystemLibraryUuid returned nothing');
 		case 'personal':
-			return await callMethod(eda, 'lib_LibrariesList', 'getPersonalLibraryUuid');
+			return requireUuid(await callMethod(eda, 'lib_LibrariesList', 'getPersonalLibraryUuid'), 'the personal library', 'getPersonalLibraryUuid returned nothing — private deployments often expose only team libraries');
 		case 'project': {
 			const uuid = await eda.lib_LibrariesList?.getProjectLibraryUuid?.();
 			if (!uuid) {
@@ -97,7 +119,13 @@ async function resolveLibrary(ctx: ToolCtx, scope: string, libraryUuid?: string)
 			if (!libraryUuid) {
 				throw new ToolError('INVALID_PARAM', 'scope: "library" requires libraryUuid (list usable libraries with eda_library list_libraries)');
 			}
-			return String(libraryUuid);
+			const uuid = String(libraryUuid);
+			// 显式 libraryUuid 先校验存在性：不存在的库在 3.2 上会静默搜系统库或返回空结果（伪成功）
+			const known = await knownLibraryUuids(eda);
+			if (known.length > 0 && !known.includes(uuid.toLowerCase())) {
+				throw new ToolError('LIBRARY_UNAVAILABLE', `library ${uuid} is not reported by lib_LibrariesList (system / personal / project / favorite / all libraries) — it does not exist or is not visible to this account; call eda_library list_libraries and pass one of the returned uuids`);
+			}
+			return uuid;
 		}
 		default:
 			throw new ToolError('INVALID_PARAM', `scope supports only system / personal / project / library / all-user; got: ${scope}`);
@@ -200,6 +228,56 @@ function clampLimit(value: any, fallback = 10): number {
 	return Math.min(Math.max(Number(value) || fallback, 1), 50);
 }
 
+/**
+ * 单次器件搜索：batchSearchDevices（4.1.103+）优先，接口缺失或报错（全离线 / 私有部署）时回退 lib_Device.search。
+ * 回退通道一次只返回一页且没有总数，此时 total 为 null —— 不拿页大小冒充总数。
+ */
+async function searchDevicesOnce(ctx: ToolCtx, scope: string, query: string, limit: number, libraryUuid: string | undefined, warnings: string[], options: { batch?: boolean } = {}): Promise<{ devices: Record<string, any>[]; total: number | null; count: number }> {
+	const { eda } = ctx;
+	if (options.batch !== false && has(eda, 'lib_Device', 'batchSearchDevices')) {
+		const uid = await batchUid(ctx, scope, libraryUuid);
+		try {
+			const raw = await eda.lib_Device.batchSearchDevices({ uid, queries: [{ wd: query, limit }] });
+			const groups = Array.isArray(raw) ? raw : Array.isArray(raw?.results) ? raw.results : Array.isArray(raw?.groups) ? raw.groups : [];
+			const group = groups[0];
+			const rawDevices: any[] = Array.isArray(group?.devices) ? group.devices : [];
+			const devices = rawDevices.map(normalizeDevice).filter(Boolean) as Record<string, any>[];
+			if (rawDevices.length > 0 && devices.length === 0) {
+				throw new ToolError('RESULT_MAPPING_FAILED', `batchSearchDevices returned ${rawDevices.length} record(s) but none carried a uuid / name / displayTitle; the result shape may have changed — inspect it with eda_call (className LIB_Device, methodName batchSearchDevices) before retrying`);
+			}
+			const record = normalizeGroup(group, limit);
+			return { devices: record.devices, total: record.total, count: record.count };
+		}
+		catch (error) {
+			if (error instanceof ToolError) {
+				throw error;
+			}
+			warnings.push(`batchSearchDevices failed, falling back to lib_Device.search: ${errorText(error)}`);
+		}
+	}
+	const uuid = scope === 'all-user' ? await resolveLibrary(ctx, 'personal') : await resolveLibrary(ctx, scope, libraryUuid);
+	if (scope === 'all-user') {
+		warnings.push('this version has no usable batchSearchDevices; cannot search all non-system libraries at once — fell back to the resolved personal library');
+	}
+	// 系统库是 search 的默认库，传 undefined（文档语义），其余传解析出的库 UUID
+	const libArg = scope === 'system' ? undefined : uuid;
+	const raw = await callMethod(eda, 'lib_Device', 'search', [query, libArg, undefined, undefined, limit, 1]);
+	const list = toResultList(raw);
+	const devices = list.map(normalizeDevice).filter(Boolean) as Record<string, any>[];
+	if (list.length > 0 && devices.length === 0) {
+		throw new ToolError('RESULT_MAPPING_FAILED', `lib_Device.search returned ${list.length} record(s) but none carried a uuid or name; inspect the raw shape with eda_call before relying on this result`);
+	}
+	// 归属校验：部分版本会忽略 libraryUuid 直接搜系统库 —— 命中条目全部属于其它库时报错，不伪装成该库结果
+	if (scope !== 'system' && devices.length > 0) {
+		const owners = devices.map(device => (device.libraryUuid ? String(device.libraryUuid).toLowerCase() : '')).filter(Boolean);
+		if (owners.length === devices.length && owners.every(owner => owner !== String(uuid).toLowerCase())) {
+			throw new ToolError('SEARCH_SCOPE_MISMATCH', `lib_Device.search ignored the requested ${scope} library (${uuid}); every hit belongs to another library (${[...new Set(owners)].join(', ')}) — this version may not support searching that library directly; pick a libraryUuid from eda_library list_libraries or use scope: "system"`);
+		}
+	}
+	warnings.push('the search API used here returns one page only and no total count: total is null and count is the page size — narrow the keyword, or page with limit / libraryUuid');
+	return { devices: devices.slice(0, limit), total: null, count: devices.length };
+}
+
 export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	const { eda, args } = ctx;
 	const action = String(args.action || '');
@@ -278,47 +356,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('INVALID_PARAM', 'search requires query (or lcsc under scope: "system")');
 			}
 
-			// 首选 batchSearchDevices（4.1.103+）：返回按搜索词分组，器件在 group.devices 里
-			if (has(eda, 'lib_Device', 'batchSearchDevices')) {
-				const uid = await batchUid(ctx, scope, libraryUuid);
-				try {
-					const raw = await eda.lib_Device.batchSearchDevices({ uid, queries: [{ wd: query, limit }] });
-					const groups = Array.isArray(raw) ? raw : Array.isArray(raw?.results) ? raw.results : Array.isArray(raw?.groups) ? raw.groups : [];
-					const group = groups[0];
-					const rawDevices: any[] = Array.isArray(group?.devices) ? group.devices : [];
-					const devices = rawDevices.map(normalizeDevice).filter(Boolean) as Record<string, any>[];
-					if (rawDevices.length > 0 && devices.length === 0) {
-						throw new ToolError('RESULT_MAPPING_FAILED', `batchSearchDevices returned ${rawDevices.length} record(s) but none carried a uuid / name / displayTitle; the result shape may have changed — inspect it with eda_call (className LIB_Device, methodName batchSearchDevices) before retrying`);
-					}
-					const record = normalizeGroup(group, limit);
-					if (devices.length === 0) {
-						warnings.push('no hits: check the keyword spelling, or confirm the scope with eda_library list_libraries; system searches accept LCSC part numbers and fuzzy names');
-					}
-					return ok(action, { scope, query, total: record.total, count: record.count, devices: record.devices }, warnings);
-				}
-				catch (error) {
-					if (error instanceof ToolError) {
-						throw error;
-					}
-					// 全离线 / 冷启动 / 后端不可用：降级到 search
-					warnings.push(`batchSearchDevices failed, falling back to lib_Device.search: ${String((error as any)?.message || error)}`);
-				}
+			const result = await searchDevicesOnce(ctx, scope, query, limit, libraryUuid, warnings);
+			if (result.devices.length === 0) {
+				warnings.push('no hits: check the keyword spelling, or confirm the scope with eda_library list_libraries; system searches accept LCSC part numbers and fuzzy names');
 			}
-
-			// v3.2 / 离线降级：search(key, libraryUuid, classification, symbolType, itemsOfPage, page)
-			const uuid = scope === 'all-user' ? await resolveLibrary(ctx, 'personal') : await resolveLibrary(ctx, scope, libraryUuid);
-			if (scope === 'all-user') {
-				warnings.push('this version lacks batchSearchDevices; cannot search all non-system libraries at once — fell back to the resolved personal library');
-			}
-			// 系统库是 search 的默认库，传 undefined（文档语义），其余传解析出的库 UUID
-			const libArg = scope === 'system' ? undefined : uuid;
-			const raw = await callMethod(eda, 'lib_Device', 'search', [query, libArg, undefined, undefined, limit, 1]);
-			const list = toResultList(raw);
-			const devices = list.map(normalizeDevice).filter(Boolean) as Record<string, any>[];
-			if (list.length > 0 && devices.length === 0) {
-				throw new ToolError('RESULT_MAPPING_FAILED', `lib_Device.search returned ${list.length} record(s) but none carried a uuid or name; inspect the raw shape with eda_call before relying on this result`);
-			}
-			return ok(action, { scope, query, total: devices.length, count: devices.length, devices: devices.slice(0, limit) }, [...warnings, ...devices.length === 0 ? ['no hits: non-system libraries may not match this keyword; try another keyword or confirm ownership with eda_library list_libraries'] : []]);
+			return ok(action, { scope, query, total: result.total, count: result.count, devices: result.devices }, warnings);
 		}
 		case 'batch_search_devices': {
 			const scope = String(optionalArg(args, 'scope', 'system'));
@@ -327,11 +369,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (input.length === 0) {
 				throw new ToolError('INVALID_PARAM', 'batch_search_devices requires queries (string[] or [{ wd, limit?, offset? }])');
 			}
-			if (!has(eda, 'lib_Device', 'batchSearchDevices')) {
-				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks lib_Device.batchSearchDevices (v4.1.103+); call search_devices once per keyword instead');
-			}
 			const libraryUuid = args.libraryUuid ? String(args.libraryUuid) : undefined;
-			const uid = await batchUid(ctx, scope, libraryUuid);
 			const queries = input.slice(0, 100).map((item: any) => {
 				if (typeof item === 'string') {
 					return { wd: item, limit: defaultLimit };
@@ -347,17 +385,53 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				return entry;
 			});
 			const warnings: string[] = [];
-			let raw: any;
-			try {
-				raw = await eda.lib_Device.batchSearchDevices({ uid, queries });
+			let groups: Record<string, any>[] = [];
+			let batchFailed = false;
+			if (has(eda, 'lib_Device', 'batchSearchDevices')) {
+				const uid = await batchUid(ctx, scope, libraryUuid);
+				try {
+					const raw = await eda.lib_Device.batchSearchDevices({ uid, queries });
+					const rawGroups: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.results) ? raw.results : Array.isArray(raw?.groups) ? raw.groups : [];
+					groups = rawGroups.map((group: any) => normalizeGroup(group, defaultLimit));
+				}
+				catch (error) {
+					if (error instanceof ToolError) {
+						throw error;
+					}
+					batchFailed = true;
+					warnings.push(`batchSearchDevices is unavailable in this environment (${errorText(error)}); searched each keyword with the single-query path instead`);
+				}
 			}
-			catch (error) {
-				throw new ToolError('SEARCH_FAILED', `batchSearchDevices failed: ${String((error as any)?.message || error)} (a full-offline client has no system library; search a personal library instead, or retry once the library list is ready)`);
+			else {
+				batchFailed = true;
+				warnings.push('this version lacks lib_Device.batchSearchDevices (v4.1.103+); searched each keyword with the single-query path instead');
 			}
-			const rawGroups: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.results) ? raw.results : Array.isArray(raw?.groups) ? raw.groups : [];
-			const groups = rawGroups.map((group: any) => normalizeGroup(group, defaultLimit));
-			const total = groups.reduce((sum: number, group: Record<string, any>) => sum + (Number(group.total) || 0), 0);
-			if (groups.length === 0) {
+			if (batchFailed) {
+				// v3.2 / 全离线降级：逐词走单次搜索，失败的词单独记录，全部失败才抛错（不伪成功）
+				let firstError: ToolError | null = null;
+				groups = [];
+				for (const query of queries) {
+					try {
+						const result = await searchDevicesOnce(ctx, scope, String(query.wd), Number(query.limit) || defaultLimit, libraryUuid, warnings, { batch: false });
+						groups.push({ wd: query.wd, total: result.total, count: result.count, devices: result.devices });
+					}
+					catch (error) {
+						if (error instanceof ToolError) {
+							firstError = firstError || error;
+							warnings.push(`${query.wd}: ${error.code} ${error.message}`);
+							groups.push({ wd: query.wd, total: null, count: 0, devices: [], error: error.code });
+							continue;
+						}
+						throw error;
+					}
+				}
+				if (groups.length > 0 && groups.every((group: Record<string, any>) => group.error) && firstError) {
+					throw firstError;
+				}
+			}
+			const totals = groups.map((group: Record<string, any>) => group.total);
+			const total = totals.length > 0 && totals.every((value: any) => typeof value === 'number') ? totals.reduce((sum: number, value: any) => sum + Number(value), 0) : null;
+			if (groups.length === 0 || groups.every((group: Record<string, any>) => group.count === 0)) {
 				warnings.push('no hits for any keyword: check spelling, or confirm the scope with eda_library list_libraries');
 			}
 			return ok(action, { scope, queries: queries.map((query: Record<string, any>) => query.wd), total, count: groups.reduce((sum: number, group: Record<string, any>) => sum + group.count, 0), groups }, warnings);
@@ -551,10 +625,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					let saved = false;
 					try {
 						if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-							try {
-								await eda.dmt_EditorControl.waitForDocumentReady(tabId);
+							// 限时等待：3.2 浏览器版该方法存在但可能永不 resolve
+							if (!await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000)) {
+								warnings.push('waitForDocumentReady did not return within 8000ms; continuing with the wizard call and verifying by read-back');
 							}
-							catch { /* 编辑页就绪探测失败继续尝试 */ }
 						}
 						const generatedResult = await (eda as any)[geometryPath][wizardMethod](wizard);
 						generated = generatedResult === true;
@@ -604,22 +678,31 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const path = kind === 'symbol' ? 'lib_Symbol' : 'lib_Footprint';
 			const NOTE = '3.0 (efoo) source JSON; read the whole source back before rewriting, edit by explicit coordinates, never author from scratch; write back with update_source';
 			if (action === 'get_source') {
+				// 3.x 浏览器版：getDocumentSource 一进入就阻塞渲染线程（3.2.217 实测），先拦住，不发起调用
+				if (legacyBrowserUnstable(eda) && has(eda, path, 'getDocumentSource')) {
+					throw new ToolError('SOURCE_READ_FAILED', `${path}.getDocumentSource is disabled on EDA 3.x browser editions: the call blocks the renderer thread and drops the bridge connection (verified on 3.2.217), and browser calls cannot be aborted. Read the geometry with getGeometry / render_entry, or use the desktop client`);
+				}
 				// 优先类方法 getDocumentSource：不打开编辑器，浏览器版同样可用
 				if (has(eda, path, 'getDocumentSource')) {
 					const readSource = async (): Promise<any> => {
 						try {
-							return await (eda as any)[path].getDocumentSource(uuid, libraryUuid);
+							// 限时读取：返回慢可以等，不能把整个任务循环无限挂住
+							return await withTimeout(ctx.host, (eda as any)[path].getDocumentSource(uuid, libraryUuid), 8000, `${path}.getDocumentSource`);
 						}
 						catch (error) {
+							if (error instanceof ToolError && error.code === 'TOOL_TIMEOUT') {
+								throw new ToolError('SOURCE_READ_FAILED', `${path}.getDocumentSource did not return within 8000ms; the document source is unavailable on this build — read the geometry with getGeometry / render_entry instead`);
+							}
 							throw new ToolError('SOURCE_READ_FAILED', `${path}.getDocumentSource threw: ${errorText(error)}`);
 						}
 					};
 					const isEmpty = (value: any) => value === undefined || value === null || value === '';
 					let source = await readSource();
 					let openedTab: any = null;
-					if (isEmpty(source) && has(eda, path, 'openInEditor') && has(eda, 'dmt_EditorControl', 'closeDocument')) {
+					if (isEmpty(source) && !isLegacyEditor(eda) && has(eda, path, 'openInEditor') && has(eda, 'dmt_EditorControl', 'closeDocument')) {
 						// 未保存过的封装（例如旧版本 create_footprint + wizard 生成后直接关页）没有持久化文档源码，
-						// 只有编辑页打开后才可读：打开 → 读取 → 关页，不写入任何内容
+						// 只有编辑页打开后才可读：打开 → 读取 → 关页，不写入任何内容。
+						// 3.x 浏览器版打开编辑页会拖断桥接（3.2.217 实测），不尝试。
 						try {
 							openedTab = await (eda as any)[path].openInEditor(uuid, libraryUuid);
 						}
@@ -627,10 +710,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 						if (openedTab) {
 							try {
 								if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-									try {
-										await eda.dmt_EditorControl.waitForDocumentReady(openedTab);
-									}
-									catch { /* 继续尝试读取 */ }
+									await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(openedTab), 8000);
 								}
 								await sleep(ctx.host, 400);
 								source = await readSource();
@@ -644,6 +724,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 						}
 					}
 					if (isEmpty(source)) {
+						if (isLegacyEditor(eda)) {
+							throw new ToolError('SOURCE_READ_FAILED', `${path}.getDocumentSource returned nothing. In EDA 3.x browser editions opening the entry editor blocks the renderer and drops the bridge connection (verified on 3.2.217), so the editor fallback is disabled — read the geometry with getGeometry / render_entry, use the desktop client, or open the entry in EDA once and save it so its source is persisted`);
+						}
 						throw new ToolError('SOURCE_READ_FAILED', `${path}.getDocumentSource returned nothing, even after opening the entry's editor tab — check uuid / libraryUuid (a missing entry also returns undefined); an entry with no stored document source (wizard-generated footprint from an older build) must be opened and saved once in EDA`);
 					}
 					const text = typeof source === 'string' ? source : JSON.stringify(source);
@@ -669,10 +752,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					throw new ToolError('SOURCE_READ_FAILED', `${path}.openInEditor threw: ${errorText(error)}`);
 				}
 				if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-					try {
-						await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-					}
-					catch { /* 继续读取，失败由 getDocumentSource 暴露 */ }
+					await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000);
 				}
 				let source: any;
 				try {
@@ -703,7 +783,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				.replace(/"version":"?\d+"?/g, '');
 			// 写前先读：内容与已存内容完全一致时不做写入。4.1.128 实测接口对同样的 no-op
 			// 有时返回 false、有时返回 true，只有写前比较才能确定性地区分「没改」和「改失败」
-			if (has(eda, path, 'getDocumentSource')) {
+			// 3.x 浏览器版的 getDocumentSource 会阻塞渲染线程，读前比较和回读校验都只能跳过
+			if (!legacyBrowserUnstable(eda) && has(eda, path, 'getDocumentSource')) {
 				let beforeText = '';
 				try {
 					const before = await (eda as any)[path].getDocumentSource(uuid, libraryUuid);
@@ -725,7 +806,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			// updateTime / version 这类修订号可能在尝试写入时被抬高，比较时剔除
 			let currentText = '';
 			let readbackOk = false;
-			if (has(eda, path, 'getDocumentSource')) {
+			const readbackDisabled = legacyBrowserUnstable(eda);
+			if (!readbackDisabled && has(eda, path, 'getDocumentSource')) {
 				// 落盘可能异步，最多重读 3 次
 				for (let attempt = 0; attempt < 3; attempt++) {
 					await sleep(ctx.host, attempt === 0 ? 400 : 500);
@@ -749,6 +831,12 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			if (!readbackOk) {
 				// 没有回读能力时只能信返回值
+				if (readbackDisabled) {
+					if (updated !== true) {
+						throw new ToolError('UPDATE_FAILED', `updateDocumentSource returned ${String(updated)}; the read-back check is disabled on EDA 3.x browser editions (getDocumentSource blocks the renderer), so the write cannot be verified — confirm with getGeometry / render_entry before retrying`);
+					}
+					return ok(action, { kind, uuid, libraryUuid, updated: true, verified: false }, ['getDocumentSource is disabled on EDA 3.x browser editions (it blocks the renderer), so the write could not be read back; confirm the geometry with getGeometry / render_entry']);
+				}
 				if (updated !== true) {
 					throw new ToolError('UPDATE_FAILED', `updateDocumentSource returned ${String(updated)} and the source could not be read back to verify it; read it with get_source, confirm the 3.0 format, then retry`);
 				}

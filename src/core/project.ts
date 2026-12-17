@@ -3,8 +3,12 @@
  *
  * v3.2 降级（§9.2）：就绪等待改轮询 / eda_context 确认；close 前落盘等待跳过并给 warning。
  */
+import type { Host } from './host';
 import type { ToolCtx } from './tool-kit';
-import { callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, poll, sleep, ToolError } from './tool-kit';
+import { callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, legacyBrowserUnstable, ok, optionalArg, poll, rejectOnLegacyBrowser, settleWithin, sleep, ToolError, withTimeout } from './tool-kit';
+
+/** 就绪等待上限：3.2 浏览器版 waitForReady 存在但可能永不 resolve，必须有界 */
+const READY_WAIT_MS = 8000;
 
 /**
  * 在线模式判断：在线工程的存储与文件格式由云端决定，不支持选本地工程文件格式。
@@ -65,31 +69,25 @@ async function findProject(ctx: ToolCtx, nameOrUuid: string): Promise<any> {
 }
 
 /** 图页列表：原理图页 + PCB（status 用） */
-async function listPages(eda: any): Promise<Array<{ type: string; name: string; uuid: string }>> {
+async function listPages(eda: any, host?: Host): Promise<Array<{ type: string; name: string; uuid: string }>> {
 	const pages: Array<{ type: string; name: string; uuid: string }> = [];
-	try {
-		for (const page of await eda.dmt_Schematic.getAllSchematicPagesInfo() || []) {
-			pages.push({ type: 'sch', name: String(page.name || ''), uuid: String(page.uuid || '') });
-		}
+	for (const page of await safeList(() => eda.dmt_Schematic.getAllSchematicPagesInfo(), host)) {
+		pages.push({ type: 'sch', name: String(page?.name || ''), uuid: String(page?.uuid || '') });
 	}
-	catch { /* ignore */ }
-	try {
-		for (const pcb of await eda.dmt_Pcb.getAllPcbsInfo() || []) {
-			pages.push({ type: 'pcb', name: String(pcb.name || ''), uuid: String(pcb.uuid || '') });
-		}
+	for (const pcb of await safeList(() => eda.dmt_Pcb.getAllPcbsInfo(), host)) {
+		pages.push({ type: 'pcb', name: String(pcb?.name || ''), uuid: String(pcb?.uuid || '') });
 	}
-	catch { /* ignore */ }
 	return pages;
 }
 
 /** uuid → 可编辑文档（图页 / PCB）：图页或 PCB uuid 直接命中，原理图 uuid 取第一张图页 */
-async function resolveDocumentTarget(eda: any, uuid: string): Promise<{ uuid: string; type: 'sch' | 'pcb' } | null> {
+async function resolveDocumentTarget(eda: any, uuid: string, host?: Host): Promise<{ uuid: string; type: 'sch' | 'pcb' } | null> {
 	const wanted = String(uuid);
-	const direct = (await listPages(eda)).find(page => page.uuid === wanted);
+	const direct = (await listPages(eda, host)).find(page => page.uuid === wanted);
 	if (direct) {
 		return { uuid: direct.uuid, type: direct.type === 'pcb' ? 'pcb' : 'sch' };
 	}
-	const schematics = await safeList(() => eda.dmt_Schematic?.getAllSchematicsInfo?.());
+	const schematics = await safeList(() => eda.dmt_Schematic?.getAllSchematicsInfo?.(), host);
 	const schematic = schematics.find((item: any) => String(item?.uuid ?? '') === wanted);
 	const pageUuid = Array.isArray(schematic?.page) ? schematic.page[0]?.uuid : null;
 	if (pageUuid) {
@@ -135,9 +133,9 @@ function boardOwningDocument(board: any, doc: any): boolean {
 	return Array.isArray(board?.schematic?.page) && board.schematic.page.some((page: any) => String(page?.uuid ?? '') === uuid);
 }
 
-async function safeList(read: () => any): Promise<any[]> {
+async function safeList(read: () => any, host?: Host, timeoutMs = READY_WAIT_MS): Promise<any[]> {
 	try {
-		const value = await read();
+		const value = host ? await withTimeout(host, read(), timeoutMs, 'document list API') : await read();
 		return Array.isArray(value) ? value : [];
 	}
 	catch {
@@ -146,13 +144,13 @@ async function safeList(read: () => any): Promise<any[]> {
 }
 
 /** 当前工程内的文档快照：板子 / 原理图 / PCB / 面板 / 图页 */
-async function readProjectDocuments(eda: any): Promise<ProjectDocuments> {
+async function readProjectDocuments(eda: any, host?: Host): Promise<ProjectDocuments> {
 	const [boards, schematics, pcbs, panels, pages] = await Promise.all([
-		safeList(() => eda.dmt_Board?.getAllBoardsInfo?.()),
-		safeList(() => eda.dmt_Schematic?.getAllSchematicsInfo?.()),
-		safeList(() => eda.dmt_Pcb?.getAllPcbsInfo?.()),
-		safeList(() => eda.dmt_Panel?.getAllPanelsInfo?.()),
-		safeList(() => eda.dmt_Schematic?.getAllSchematicPagesInfo?.()),
+		safeList(() => eda.dmt_Board?.getAllBoardsInfo?.(), host),
+		safeList(() => eda.dmt_Schematic?.getAllSchematicsInfo?.(), host),
+		safeList(() => eda.dmt_Pcb?.getAllPcbsInfo?.(), host),
+		safeList(() => eda.dmt_Panel?.getAllPanelsInfo?.(), host),
+		safeList(() => eda.dmt_Schematic?.getAllSchematicPagesInfo?.(), host),
 	]);
 	return { boards, schematics, pcbs, panels, pages };
 }
@@ -163,7 +161,7 @@ function hasProjectDocuments(documents: ProjectDocuments): boolean {
 
 /** 工程树异步刷新：新建工程后等默认文档（板子 / 原理图 / PCB / 面板）出现 */
 async function waitForProjectDocuments(ctx: ToolCtx, timeoutMs = 12000): Promise<ProjectDocuments> {
-	let documents = await readProjectDocuments(ctx.eda);
+	let documents = await readProjectDocuments(ctx.eda, ctx.host);
 	if (hasProjectDocuments(documents)) {
 		return documents;
 	}
@@ -171,7 +169,7 @@ async function waitForProjectDocuments(ctx: ToolCtx, timeoutMs = 12000): Promise
 		timeoutMs,
 		intervalMs: 500,
 		fn: async () => {
-			documents = await readProjectDocuments(ctx.eda);
+			documents = await readProjectDocuments(ctx.eda, ctx.host);
 			return hasProjectDocuments(documents) ? { done: true, value: documents } : { done: false };
 		},
 	}).catch(() => null);
@@ -234,29 +232,29 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const warnings: string[] = [];
 			let project: any = null;
 			let projectInfo: any = null;
-			if (doc) {
+			// 不依赖活动文档：3.2 浏览器版刚打开工程时可能还没有活动文档，但 getCurrentProjectInfo 可读；
+			// 主页 / 空白页调用它会抛错，按无工程处理
+			try {
+				projectInfo = await withTimeout(ctx.host, eda.dmt_Project.getCurrentProjectInfo(), READY_WAIT_MS, 'dmt_Project.getCurrentProjectInfo');
+			}
+			catch { /* 主页 / 空白页没有工程 */ }
+			// 浏览器版 dmt_Project.getCurrentProjectInfo 可能返回 null：用活动文档的 parentProjectUuid 回读
+			if (!projectInfo && doc?.parentProjectUuid) {
 				try {
-					projectInfo = await eda.dmt_Project.getCurrentProjectInfo();
+					projectInfo = await withTimeout(ctx.host, eda.dmt_Project.getProjectInfo(String(doc.parentProjectUuid)), READY_WAIT_MS, 'dmt_Project.getProjectInfo');
 				}
-				catch { /* 主页 / 空白页没有工程 */ }
-				// 浏览器版 dmt_Project.getCurrentProjectInfo 可能返回 null：用活动文档的 parentProjectUuid 回读
-				if (!projectInfo && doc.parentProjectUuid) {
-					try {
-						projectInfo = await eda.dmt_Project.getProjectInfo(String(doc.parentProjectUuid));
-					}
-					catch { /* ignore */ }
-				}
-				if (projectInfo) {
-					project = {
-						uuid: projectInfo.uuid ?? null,
-						name: projectInfo.name ?? null,
-						friendlyName: projectInfo.friendlyName ?? null,
-						team: projectInfo.teamName || projectInfo.team || projectInfo.teamUuid || null,
-					};
-				}
-				else {
-					warnings.push('the current project info is not readable yet (the browser edition can lag behind the document tree); retry get_status shortly');
-				}
+				catch { /* ignore */ }
+			}
+			if (projectInfo) {
+				project = {
+					uuid: projectInfo.uuid ?? null,
+					name: projectInfo.name ?? null,
+					friendlyName: projectInfo.friendlyName ?? null,
+					team: projectInfo.teamName || projectInfo.team || projectInfo.teamUuid || null,
+				};
+			}
+			else if (doc) {
+				warnings.push('the current project info is not readable yet (the browser edition can lag behind the document tree); retry get_status shortly');
 			}
 			const documents: any[] = [];
 			if (doc) {
@@ -266,21 +264,46 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			}
 			let board: any = null;
-			try {
-				board = mapBoard(await eda.dmt_Board?.getCurrentBoardInfo?.());
+			if (doc) {
+				try {
+					board = mapBoard(await withTimeout(ctx.host, eda.dmt_Board?.getCurrentBoardInfo?.(), READY_WAIT_MS, 'dmt_Board.getCurrentBoardInfo'));
+				}
+				catch { /* ignore */ }
 			}
-			catch { /* ignore */ }
-			if (!board && doc) {
-				// getCurrentBoardInfo 返回 null：从工程文档列表里找承载该文档的板子
-				const projectDocuments = await readProjectDocuments(eda);
-				const owning = projectDocuments.boards.find(item => boardOwningDocument(item, doc))
-					?? (projectDocuments.boards.length === 1 ? projectDocuments.boards[0] : null);
+			let projectDocuments: ProjectDocuments | null = null;
+			if (!board && (doc || project)) {
+				// getCurrentBoardInfo 返回 null / 没有活动文档：从工程文档列表里找板子
+				projectDocuments = await readProjectDocuments(eda, ctx.host);
+				const owning = doc
+					? (projectDocuments.boards.find(item => boardOwningDocument(item, doc)) ?? (projectDocuments.boards.length === 1 ? projectDocuments.boards[0] : null))
+					: (projectDocuments.boards[0] ?? null);
 				board = mapBoard(owning);
-				if (!board) {
+				if (!board && doc) {
 					warnings.push('the current board could not be resolved; open the schematic page / PCB and retry get_status');
 				}
 			}
-			return ok(action, { project, documents, pages: await listPages(eda), board }, warnings);
+			if (!doc && project) {
+				// 工程已打开但没有活动文档：documents 用工程文档列表补全，绝不返回空数组 + 无警告
+				if (!projectDocuments) {
+					projectDocuments = await readProjectDocuments(eda, ctx.host);
+				}
+				for (const page of projectDocuments.pages) {
+					documents.push({ type: 'sch', name: String(page?.name || ''), uuid: String(page?.uuid || ''), tabId: null, active: false });
+				}
+				for (const pcb of projectDocuments.pcbs) {
+					documents.push({ type: 'pcb', name: String(pcb?.name || ''), uuid: String(pcb?.uuid || ''), tabId: null, active: false });
+				}
+				if (documents.length === 0) {
+					warnings.push('the project is open but no active document is reported and no documents are listed yet (the project tree may still be refreshing); retry get_status shortly, or open a page with open_page');
+				}
+				else {
+					warnings.push('no active document is reported; documents lists the project files with active:false — open one with eda_project open_page before editing');
+				}
+			}
+			else if (!doc && !project) {
+				warnings.push('no active project or document was reported; open a project first (list_projects / open_project)');
+			}
+			return ok(action, { project, documents, pages: await listPages(eda, ctx.host), board }, warnings);
 		}
 		case 'list_projects': {
 			const scope = String(args.scope || 'current');
@@ -354,6 +377,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const friendlyName = String(optionalArg(args, 'name', `Gateway-Test-${Date.now()}`));
 			const projectName = args.projectName ? String(args.projectName) : undefined;
 			const description = args.description ? String(args.description) : undefined;
+			// 3.2+ 私有部署可能没有个人工程空间：createProject 文档要求此时必须显式指定 teamUuid
+			const teamUuid = args.teamUuid ? String(args.teamUuid) : undefined;
 			const warnings: string[] = [];
 			let fileFormat = args.fileFormat ? String(args.fileFormat) : undefined;
 			if (fileFormat) {
@@ -369,20 +394,35 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			let uuid: any;
 			try {
 				// (friendlyName, projectName?, teamUuid?, folderUuid?, description?, collaborationMode?, fileFormat?)
-				uuid = await eda.dmt_Project.createProject(friendlyName, projectName, undefined, undefined, description, undefined, fileFormat);
+				// 3.2 文档：teamUuid 不指定时默认为个人；不存在个人工程的环境下必须指定团队 UUID
+				uuid = await withTimeout(ctx.host, eda.dmt_Project.createProject(friendlyName, projectName, teamUuid, undefined, description, undefined, fileFormat), 60000, 'dmt_Project.createProject');
 			}
 			catch (error) {
+				if (error instanceof ToolError && error.code === 'TOOL_TIMEOUT') {
+					throw new ToolError('PROJECT_CREATE_TIMEOUT', `createProject did not return within 60s (it may still be creating the project on the server — check list_projects / get_status before retrying, do not blindly create it again)`);
+				}
 				throw new ToolError('PROJECT_CREATE_FAILED', `createProject failed: ${String((error as any)?.message || error)}`);
 			}
 			if (!uuid) {
-				throw new ToolError('PROJECT_CREATE_FAILED', `createProject returned no uuid for "${friendlyName}" (name may already exist, or the client is offline / read-only)`);
-			}
-			// 工程树异步刷新：先 waitForReady，再回读确认
-			if (has(eda, 'dmt_Project', 'waitForReady')) {
-				try {
-					await eda.dmt_Project.waitForReady();
+				let teamHint = '';
+				if (!teamUuid) {
+					try {
+						const teams = await callMethod(eda, 'dmt_Team', 'getAllTeamsInfo');
+						const list = (Array.isArray(teams) ? teams : []).slice(0, 8).map((team: any) => `${team?.name || '(unnamed)'} ${team?.uuid}`).filter(Boolean);
+						if (list.length > 0) {
+							teamHint = ` This deployment may have no personal project space (private deployments often only expose team libraries); pass teamUuid to create the project inside a team — available teams: ${list.join('; ')}`;
+						}
+					}
+					catch { /* 团队列表不可用时只保留通用提示 */ }
 				}
-				catch { /* 回读轮询兜底 */ }
+				throw new ToolError('PROJECT_CREATE_FAILED', `createProject returned no uuid for "${friendlyName}" (name may already exist, or the client is offline / read-only).${teamHint}`);
+			}
+			// 工程树异步刷新：先 waitForReady（有界），再回读确认
+			if (has(eda, 'dmt_Project', 'waitForReady')) {
+				const ready = await settleWithin(ctx.host, () => eda.dmt_Project.waitForReady(), READY_WAIT_MS);
+				if (!ready) {
+					warnings.push(`dmt_Project.waitForReady did not return within ${READY_WAIT_MS}ms; read the project back by polling instead`);
+				}
 			}
 			let info: any = null;
 			await poll(ctx.host, {
@@ -407,13 +447,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			try {
 				const current = await eda.dmt_Project.getCurrentProjectInfo();
 				if (current?.uuid !== uuid) {
-					await callMethod(eda, 'dmt_Project', 'openProject', [uuid]);
-					if (has(eda, 'dmt_Project', 'waitForReady')) {
-						try {
-							await eda.dmt_Project.waitForReady();
-						}
-						catch { /* 继续 */ }
-					}
+					await withTimeout(ctx.host, callMethod(eda, 'dmt_Project', 'openProject', [uuid]), 30000, 'dmt_Project.openProject');
+					await settleWithin(ctx.host, () => eda.dmt_Project.waitForReady(), READY_WAIT_MS);
 					await sleep(ctx.host, 800);
 				}
 			}
@@ -438,12 +473,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 									board.pageUuid = pageUuid;
 								}
 								if (has(eda, 'dmt_Project', 'waitForReady')) {
-									try {
-										await eda.dmt_Project.waitForReady();
-									}
-									catch { /* 继续 */ }
+									await settleWithin(ctx.host, () => eda.dmt_Project.waitForReady(), READY_WAIT_MS);
 								}
-								documents = await readProjectDocuments(eda);
+								documents = await readProjectDocuments(eda, ctx.host);
 							}
 							catch (error) {
 								warnings.push(`could not create a schematic page for the existing schematic: ${String((error as any)?.message || error)}`);
@@ -464,13 +496,10 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					}
 					createdBoard = true;
 					if (has(eda, 'dmt_Project', 'waitForReady')) {
-						try {
-							await eda.dmt_Project.waitForReady();
-						}
-						catch { /* 回读兜底 */ }
+						await settleWithin(ctx.host, () => eda.dmt_Project.waitForReady(), READY_WAIT_MS);
 					}
 					await sleep(ctx.host, 1000);
-					documents = await readProjectDocuments(eda);
+					documents = await readProjectDocuments(eda, ctx.host);
 					let schematicUuid: string | null = null;
 					let pcbUuid: string | null = null;
 					let pageUuid: string | null = null;
@@ -495,10 +524,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 							try {
 								pageUuid = await eda.dmt_Schematic.createSchematicPage(schematicUuid) ?? null;
 								if (has(eda, 'dmt_Project', 'waitForReady')) {
-									try {
-										await eda.dmt_Project.waitForReady();
-									}
-									catch { /* 继续 */ }
+									await settleWithin(ctx.host, () => eda.dmt_Project.waitForReady(), READY_WAIT_MS);
 								}
 							}
 							catch (error) {
@@ -546,10 +572,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			await callMethod(eda, 'dmt_Project', 'openProject', [found.info.uuid]);
 			// 就绪等待：v4.1.79+ waitForReady / getReadyState；更早版本轮询工程信息
 			if (has(eda, 'dmt_Project', 'waitForReady')) {
-				try {
-					await eda.dmt_Project.waitForReady();
-				}
-				catch { /* 等待失败不阻断，回读确认 */ }
+				await settleWithin(ctx.host, () => eda.dmt_Project.waitForReady(), READY_WAIT_MS);
 			}
 			await poll(ctx.host, {
 				timeoutMs: 30000,
@@ -570,7 +593,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			// uuid 优先：多页同名工程里按名字会 AMBIGUOUS_PAGE，schema 明确支持 uuid
 			const requestedUuid = args.uuid ? String(args.uuid) : '';
 			const pageName = String(optionalArg(args, 'page', args.name || ''));
-			const pages = await listPages(eda);
+			const pages = await listPages(eda, ctx.host);
 			const matched = requestedUuid
 				? pages.filter(page => String(page.uuid ?? '').toLowerCase() === requestedUuid.toLowerCase())
 				: pageName ? pages.filter(page => page.name === pageName || page.uuid === pageName) : pages;
@@ -581,13 +604,12 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('AMBIGUOUS_PAGE', `duplicate page names; specify by uuid: ${JSON.stringify(matched)}`);
 			}
 			const page = matched[0];
-			const tabId = await callMethod(eda, 'dmt_EditorControl', 'openDocument', [page.uuid]);
+			const tabId = await withTimeout(ctx.host, callMethod(eda, 'dmt_EditorControl', 'openDocument', [page.uuid]), 30000, 'dmt_EditorControl.openDocument');
 			if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-				try {
-					await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-				}
-				catch {
-					return ok(action, { ...page, tabId, ready: false, warnings: ['waitForDocumentReady timed out; confirm the active document via eda_context / eda_project status before operating'] });
+				// 3.2 浏览器版 waitForDocumentReady 可能永不 resolve（页已激活但 Promise 不返回）：限时等待，超时返回 ready:false
+				const ready = await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), READY_WAIT_MS);
+				if (!ready) {
+					return ok(action, { ...page, tabId, ready: false, warnings: [`waitForDocumentReady did not return within ${READY_WAIT_MS}ms (known to hang on EDA 3.x browser editions); the open request was sent — confirm the active document via eda_context / eda_project get_status before operating`] });
 				}
 			}
 			return ok(action, { ...page, tabId, ready: true });
@@ -595,7 +617,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		case 'save_document': {
 			const requested = args.uuid ? String(args.uuid) : null;
 			if (requested) {
-				const target = await resolveDocumentTarget(eda, requested);
+				const target = await resolveDocumentTarget(eda, requested, ctx.host);
 				if (!target) {
 					throw new ToolError('DOCUMENT_NOT_FOUND', `document ${requested} not found in the current project; list pages with eda_project get_status`);
 				}
@@ -622,9 +644,15 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			throw new ToolError('DOC_NOT_ACTIVE', 'no active schematic / PCB document; pass uuid to save a specific document, or open it with eda_project open_page first');
 		}
 		case 'close_document': {
+			// 3.2.217 浏览器版实测：dmt_EditorControl.closeDocument 挂起 31s+ 并拖断 consumer（waitForPersistReady 已禁用仍如此）
+			rejectOnLegacyBrowser(ctx.eda, 'dmt_EditorControl.closeDocument', 'Close the document tab in the EDA UI instead; the runtime stays connected and other tools keep working.');
 			const warnings: string[] = [];
 			// 落盘等待：v4.1.106+ waitForPersistReady（云端工程返回 notApplicable 视为成功）；v3.2 跳过
-			if (has(eda, 'sch_SourceDocument', 'waitForPersistReady')) {
+			// 3.x 浏览器版调用 Source 系接口会阻塞渲染线程（3.2.217 实测），即使索引里有该方法也不调用
+			if (legacyBrowserUnstable(eda) && has(eda, 'sch_SourceDocument', 'waitForPersistReady')) {
+				warnings.push('waitForPersistReady is disabled on EDA 3.x browser editions (Source APIs block the renderer thread and drop the bridge); closing without the persist wait');
+			}
+			else if (has(eda, 'sch_SourceDocument', 'waitForPersistReady')) {
 				try {
 					const project = await eda.dmt_Project?.getCurrentProjectInfo?.();
 					const result = project?.uuid ? await eda.sch_SourceDocument.waitForPersistReady({ projectId: project.uuid, timeoutMs: 30000 }) : null;
@@ -642,21 +670,18 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const requested = args.uuid ? String(args.uuid) : null;
 			if (requested) {
 				// 指定 uuid：解析成图页 / PCB，打开拿到 tabId 再关闭（关闭作用于标签页，不是激活文档）
-				const target = await resolveDocumentTarget(eda, requested);
+				const target = await resolveDocumentTarget(eda, requested, ctx.host);
 				const uuid = target?.uuid ?? requested;
 				let tabId: any = null;
 				try {
-					tabId = await callMethod(eda, 'dmt_EditorControl', 'openDocument', [uuid]);
+					tabId = await withTimeout(ctx.host, callMethod(eda, 'dmt_EditorControl', 'openDocument', [uuid]), 30000, 'dmt_EditorControl.openDocument');
 				}
 				catch (error) {
 					warnings.push(`could not open ${uuid} to resolve its tabId: ${String((error as any)?.message || error)}`);
 				}
 				if (tabId) {
 					if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-						try {
-							await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-						}
-						catch { /* 关闭动作本身不再等待 */ }
+						await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), READY_WAIT_MS);
 					}
 					await callMethod(eda, 'dmt_EditorControl', 'closeDocument', [tabId]);
 					return ok(action, { closed: true, tabId, uuid, requested }, warnings);
@@ -680,12 +705,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 
 /** open_page 的便捷复用：给 pcb / schematic 的 import_changes 自动激活目标文档 */
 export async function openDocumentByUuid(ctx: ToolCtx, uuid: string): Promise<any> {
-	const tabId = await callMethod(ctx.eda, 'dmt_EditorControl', 'openDocument', [uuid]);
+	const tabId = await withTimeout(ctx.host, callMethod(ctx.eda, 'dmt_EditorControl', 'openDocument', [uuid]), 30000, 'dmt_EditorControl.openDocument');
 	if (has(ctx.eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-		try {
-			await ctx.eda.dmt_EditorControl.waitForDocumentReady(tabId);
-		}
-		catch {
+		// 限时等待：3.2 浏览器版该方法可能永不 resolve
+		const ready = await settleWithin(ctx.host, () => ctx.eda.dmt_EditorControl.waitForDocumentReady(tabId), READY_WAIT_MS);
+		if (!ready) {
 			await sleep(ctx.host, 1000);
 		}
 	}
