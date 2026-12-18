@@ -6,7 +6,7 @@
  * getRenderImage 均 beta，运行时探测，失败返回 UNSUPPORTED_IN_VERSION。
  */
 import type { ToolCtx } from './tool-kit';
-import { blobToBase64, callMethod, has, isDesktopEdition, isLegacyEditor, legacyBrowserUnstable, ok, optionalArg, rejectSystemLibrary, requireArg, settleWithin, sleep, ToolError, withTimeout } from './tool-kit';
+import { blobToBase64, callMethod, has, isDesktopEdition, isLegacyEditor, legacyBrowserUnstable, ok, optionalArg, rejectOnLegacyBrowser, rejectSystemLibrary, requireArg, settleWithin, sleep, ToolError, withTimeout } from './tool-kit';
 
 /** 异常 → 可读文本：EDA 会抛出对象、字符串或 undefined，不能直接读 .message（浏览器版曾抛 `[object Object]`） */
 function errorText(error: any): string {
@@ -17,7 +17,9 @@ function errorText(error: any): string {
 		return error;
 	}
 	if (typeof error === 'object') {
-		return String(error.message ?? error.msg ?? error.code ?? JSON.stringify(error));
+		const text = String(error.message ?? error.msg ?? error.code ?? JSON.stringify(error));
+		// 部分版本（4.1.128 工程库实测）会抛 Error 但其 message 就是 "[object Object]"，补一句说明避免误以为是序列化问题
+		return text === '[object Object]' ? 'EDA threw an opaque error object (no detail from this version)' : text;
 	}
 	return String(error);
 }
@@ -68,6 +70,86 @@ function documentSourceUuid(source: string): string | null {
 	}
 }
 
+/**
+ * 4.1.128 半离线实测：getProjectLibraryUuid() 返回占位符 "project"，
+ * 但 openInEditor / updateDocumentSource / copy 目标 / 关联 libraryUuid 需要真实工程 UUID
+ * （dmt_Project.getCurrentProjectInfo().uuid）；传 "project" 会抛不透明错误或静默无效。
+ */
+async function realProjectUuid(eda: any): Promise<string | null> {
+	try {
+		const info = await eda?.dmt_Project?.getCurrentProjectInfo?.();
+		const uuid = info?.uuid;
+		return uuid ? String(uuid) : null;
+	}
+	catch {
+		return null;
+	}
+}
+
+/** 指向工程库的 token（"project" 或 getProjectLibraryUuid 的返回值）→ 真实工程 UUID；其它库原样返回 */
+async function realLibraryUuid(eda: any, libraryUuid: string): Promise<string> {
+	let token: any = null;
+	try {
+		token = await eda?.lib_LibrariesList?.getProjectLibraryUuid?.();
+	}
+	catch { /* 该方法在当前版本不可用 */ }
+	if (libraryUuid === 'project' || (token && String(libraryUuid) === String(token))) {
+		return (await realProjectUuid(eda)) ?? libraryUuid;
+	}
+	return libraryUuid;
+}
+
+/** 搜索接口只认 "project" 占位符（4.1.128 实测：lib_Footprint.search 传真实工程 UUID 返回空），反之映射回来 */
+async function searchLibraryUuid(eda: any, libraryUuid: string): Promise<string> {
+	const real = await realProjectUuid(eda);
+	return real && String(libraryUuid) === real ? 'project' : libraryUuid;
+}
+
+/** 关联对象里的嵌套 libraryUuid 归一化为真实库 UUID（4.1.128 嵌套关联不接受 "project"） */
+async function normalizeAssociation(eda: any, association: any): Promise<any> {
+	if (!association || typeof association !== 'object') {
+		return association;
+	}
+	const out: Record<string, any> = { ...association };
+	for (const key of ['symbol', 'footprint', 'model3D']) {
+		const item = out[key];
+		if (item && typeof item === 'object' && item.libraryUuid) {
+			out[key] = { ...item, libraryUuid: await realLibraryUuid(eda, String(item.libraryUuid)) };
+		}
+	}
+	return out;
+}
+
+/**
+ * 读取器件条目：4.1.128 工程库上 lib_Device.get 会抛错（Error message "[object Object]"），
+ * 回退 lib_Device.search 列表按 uuid 查找（search 条目同样带 association 相关字段）。
+ */
+async function readDevice(eda: any, uuid: string, libraryUuid: string, nameHint?: string): Promise<{ item: any | null; error: string | null }> {
+	try {
+		const item = await eda.lib_Device.get(uuid, libraryUuid);
+		if (item) {
+			return { item, error: null };
+		}
+	}
+	catch { /* 工程库 get 不可用，走 search 回退 */ }
+	const searchLib = await searchLibraryUuid(eda, libraryUuid);
+	const queries = ['', nameHint].filter((query, index, list) => query !== undefined && query !== null && list.indexOf(query) === index);
+	let lastError: string | null = null;
+	for (const query of queries) {
+		try {
+			const list = await eda.lib_Device.search(String(query ?? ''), searchLib, undefined, undefined, 50, 1);
+			const item = (Array.isArray(list) ? list : []).find((entry: any) => String(entry?.uuid) === String(uuid));
+			if (item) {
+				return { item, error: null };
+			}
+		}
+		catch (error) {
+			lastError = errorText(error);
+		}
+	}
+	return { item: null, error: lastError };
+}
+
 /** 收集 lib_LibrariesList 能报出的全部库 UUID：用于校验显式传入的 libraryUuid 是否真实存在 */
 async function knownLibraryUuids(eda: any): Promise<string[]> {
 	const out: string[] = [];
@@ -82,6 +164,10 @@ async function knownLibraryUuids(eda: any): Promise<string[]> {
 		}
 		catch { /* 该方法在当前版本不可用 */ }
 	}
+	try {
+		add(await realProjectUuid(eda));
+	}
+	catch { /* ignore */ }
 	try {
 		const others = await eda.lib_LibrariesList?.getAllLibrariesList?.();
 		for (const item of Array.isArray(others) ? others : []) {
@@ -113,7 +199,8 @@ async function resolveLibrary(ctx: ToolCtx, scope: string, libraryUuid?: string)
 			if (!uuid) {
 				throw new ToolError('PROJECT_LIBRARY_UNAVAILABLE', 'no project is open so the project library is unavailable; run eda_project open first, or use personal / library scope');
 			}
-			return String(uuid);
+			// 4.1.128 实测：返回真实工程 UUID，后续写操作 / 关联都依赖它；搜索时再映射回 "project"
+			return (await realProjectUuid(eda)) ?? String(uuid);
 		}
 		case 'library': {
 			if (!libraryUuid) {
@@ -125,7 +212,7 @@ async function resolveLibrary(ctx: ToolCtx, scope: string, libraryUuid?: string)
 			if (known.length > 0 && !known.includes(uuid.toLowerCase())) {
 				throw new ToolError('LIBRARY_UNAVAILABLE', `library ${uuid} is not reported by lib_LibrariesList (system / personal / project / favorite / all libraries) — it does not exist or is not visible to this account; call eda_library list_libraries and pass one of the returned uuids`);
 			}
-			return uuid;
+			return await realLibraryUuid(eda, uuid);
 		}
 		default:
 			throw new ToolError('INVALID_PARAM', `scope supports only system / personal / project / library / all-user; got: ${scope}`);
@@ -448,7 +535,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (!has(eda, path, 'search')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.search; cannot search ${action === 'search_footprints' ? 'footprints' : '3D models'}`);
 			}
-			const raw = await callMethod(eda, path, 'search', [query, uuid, undefined, limit, 1]);
+			const raw = await callMethod(eda, path, 'search', [query, await searchLibraryUuid(eda, uuid), undefined, limit, 1]);
 			const items = (Array.isArray(raw) ? raw : []).map((item: any) => ({
 				libraryUuid: item?.libraryUuid ?? null,
 				uuid: item?.uuid ?? null,
@@ -470,20 +557,31 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (!has(eda, 'lib_Device', 'modify')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks lib_Device.modify; cannot bind footprints');
 			}
+			const resolvedLibraryUuid = await realLibraryUuid(eda, libraryUuid);
+			const resolvedFootprintLibraryUuid = await realLibraryUuid(eda, footprintLibraryUuid);
 			// LIB_Device.modify(deviceUuid, libraryUuid, deviceName?, classification?, association?, description?, property?)
 			// 分类保持不变必须传 []，关联参数在第 5 位（ILIB_DeviceModifyAssociation）
-			const modified = await eda.lib_Device.modify(targetUuid, libraryUuid, undefined, [], {
-				footprintUuid,
-				footprint: { uuid: footprintUuid, libraryUuid: footprintLibraryUuid },
-			});
-			let verify: any = null;
+			let modified: any;
 			try {
-				verify = await eda.lib_Device.get(targetUuid, libraryUuid);
+				modified = await eda.lib_Device.modify(targetUuid, resolvedLibraryUuid, undefined, [], {
+					footprintUuid,
+					footprint: { uuid: footprintUuid, libraryUuid: resolvedFootprintLibraryUuid },
+				});
 			}
-			catch { /* 回读失败按未生效处理 */ }
-			const boundUuid = verify?.association?.footprint?.uuid ?? verify?.association?.footprintUuid ?? null;
+			catch (nestedError) {
+				// 4.1.128 工程库实测：嵌套 footprint 对象会抛异常，只传扁平 footprintUuid 可成功
+				try {
+					modified = await eda.lib_Device.modify(targetUuid, resolvedLibraryUuid, undefined, [], { footprintUuid });
+				}
+				catch (flatError) {
+					throw new ToolError('BIND_FAILED', `lib_Device.modify threw: ${errorText(nestedError)} / ${errorText(flatError)}; check the target / footprint UUIDs and that both live in writable libraries`);
+				}
+			}
+			const { item: verify, error: verifyError } = await readDevice(eda, targetUuid, resolvedLibraryUuid);
+			const boundUuid = verify?.association?.footprint?.uuid ?? verify?.association?.footprintUuid ?? verify?.footprint?.uuid ?? verify?.footprintUuid ?? null;
 			if (String(boundUuid ?? '') !== String(footprintUuid)) {
-				throw new ToolError('BIND_FAILED', `footprint binding did not take effect (modify returned ${String(modified)}; readback footprint is ${boundUuid ? String(boundUuid) : 'empty'}); ensure the target and footprint live in writable libraries and retry`);
+				const readback = verifyError ? `readback unavailable (${verifyError})` : `readback footprint is ${boundUuid ? String(boundUuid) : 'empty'}`;
+				throw new ToolError('BIND_FAILED', `footprint binding could not be confirmed (modify returned ${String(modified)}; ${readback}); ensure the target and footprint live in writable libraries and verify in the EDA library editor`);
 			}
 			return ok(action, { bound: true, targetUuid, footprintUuid, verify });
 		}
@@ -496,15 +594,15 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const modelName = optionalArg(args, 'modelName', undefined as any);
 			const systemUuid = has(eda, 'lib_LibrariesList', 'getSystemLibraryUuid') ? await eda.lib_LibrariesList.getSystemLibraryUuid().catch(() => null) : null;
 			rejectSystemLibrary(libraryUuid, systemUuid);
+			const resolvedLibraryUuid = await realLibraryUuid(eda, libraryUuid);
+			const resolvedModelLibraryUuid = await realLibraryUuid(eda, modelLibraryUuid);
 			const warnings: string[] = [];
 			let modified: any;
 			if (target === 'device') {
 				if (!has(eda, 'lib_Device', 'modify')) {
 					throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks lib_Device.modify');
 				}
-				modified = await eda.lib_Device.modify(targetUuid, libraryUuid, undefined, [], { model3D: { uuid: modelUuid, libraryUuid: modelLibraryUuid } });
-				// ILIB_DeviceItem.association 不返回 model3D，无法用回读字段核验，只能检查返回值
-				warnings.push('lib_Device.get does not expose model3D in its association readback; verify the model visually in the EDA library editor');
+				modified = await eda.lib_Device.modify(targetUuid, resolvedLibraryUuid, undefined, [], { model3D: { uuid: modelUuid, libraryUuid: resolvedModelLibraryUuid } });
 			}
 			else if (target === 'footprint') {
 				// 封装绑定 3D 模型是 v4+ 能力：modify 没有 model3D 参数时按 UNSUPPORTED_IN_VERSION 处理（§4.2.6）
@@ -512,7 +610,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks lib_Footprint.modify (footprint model3D binding needs v4+)');
 				}
 				try {
-					modified = await eda.lib_Footprint.modify(targetUuid, libraryUuid, undefined, undefined, undefined, undefined, { name: modelName, uuid: modelUuid, libraryUuid: modelLibraryUuid });
+					modified = await eda.lib_Footprint.modify(targetUuid, resolvedLibraryUuid, undefined, undefined, undefined, undefined, { name: modelName, uuid: modelUuid, libraryUuid: resolvedModelLibraryUuid });
 				}
 				catch (error) {
 					const message = String((error as any)?.message || error);
@@ -526,17 +624,30 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('BIND_MODEL3D_FAILED', `model3D binding returned false (target ${target}); check that the target / model live in writable libraries and retry`);
 			}
 			let verify: any = null;
-			try {
-				verify = target === 'device' ? await eda.lib_Device.get(targetUuid, libraryUuid) : await eda.lib_Footprint.get(targetUuid, libraryUuid);
+			let verifyError: string | null = null;
+			if (target === 'device') {
+				const read = await readDevice(eda, targetUuid, resolvedLibraryUuid);
+				verify = read.item;
+				verifyError = read.error;
 			}
-			catch { /* ignore */ }
-			if (target === 'footprint') {
-				const boundUuid = verify?.model3D?.uuid ?? null;
-				if (String(boundUuid ?? '') !== String(modelUuid)) {
-					throw new ToolError('BIND_MODEL3D_FAILED', `footprint model3D binding did not take effect (readback model3D is ${boundUuid ? String(boundUuid) : 'empty'})`);
+			else {
+				try {
+					verify = await eda.lib_Footprint.get(targetUuid, resolvedLibraryUuid);
 				}
+				catch (error) { verifyError = errorText(error); }
 			}
-			return ok(action, { bound: true, target, targetUuid, modelUuid, verify }, warnings);
+			const boundUuid = target === 'device'
+				? (verify?.model3D?.uuid ?? verify?.association?.model3D?.uuid ?? null)
+				: (verify?.model3D?.uuid ?? null);
+			if (boundUuid && String(boundUuid) !== String(modelUuid)) {
+				throw new ToolError('BIND_MODEL3D_FAILED', `${target} model3D binding did not take effect (readback model3D is ${String(boundUuid)})`);
+			}
+			if (!boundUuid) {
+				warnings.push(verifyError
+					? `could not read the entry back to verify model3D (${verifyError}); verify the model visually in the EDA library editor`
+					: `lib_${target === 'device' ? 'Device' : 'Footprint'}.get does not expose model3D on this version; verify the model visually in the EDA library editor`);
+			}
+			return ok(action, { bound: true, target, targetUuid, modelUuid, verified: !!boundUuid, verify }, warnings);
 		}
 		case 'copy_entry': {
 			const kind = String(optionalArg(args, 'kind', 'device'));
@@ -544,32 +655,117 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const sourceLibraryUuid = requireArg(args, 'sourceLibraryUuid', action);
 			const targetLibraryUuid = String(requireArg(args, 'targetLibraryUuid', action));
 			const newName = requireArg(args, 'newName', action);
-			const resolved = targetLibraryUuid === 'project'
+			const resolved = await realLibraryUuid(eda, targetLibraryUuid === 'project'
 				? await resolveLibrary(ctx, 'project')
-				: targetLibraryUuid;
+				: targetLibraryUuid);
+			const resolvedSource = await realLibraryUuid(eda, sourceLibraryUuid);
 			const path = kind === 'footprint' ? 'lib_Footprint' : kind === 'symbol' ? 'lib_Symbol' : 'lib_Device';
 			// 浏览器版 lib_*.copy 会阻塞渲染进程并拖断扩展连接（4.1.128 两轮实测：响应丢失 / 副本不可确认），
 			// 提前拦截，避免把用户正在编辑的工程一起拖下线
 			if (!isDesktopEdition(eda) && !optionalArg(args, 'allowUnstable', false)) {
-				throw new ToolError('UNSUPPORTED_IN_BROWSER', `${path}.copy blocks the browser-edition renderer and drops the bridge connection (verified on 4.1.128); copy in the desktop client, build the entry with create_* + get_source / update_source, or place the system-library device directly (copying is not required for placing). Pass allowUnstable: true to try it anyway`);
+				// 3.x 浏览器版 get_source / update_source 也被禁用、create_* 只能建空骨架，替代路径只剩「直接放置系统器件」或桌面客户端
+				const alternative = legacyBrowserUnstable(eda)
+					? 'copy in the desktop client, or place the system-library device directly (copying is not required for placing); on 3.x browser editions create_* only creates an empty skeleton and get_source / update_source are unavailable, so build geometry in the desktop client'
+					: 'copy in the desktop client, build the entry with create_* + get_source / update_source, or place the system-library device directly (copying is not required for placing)';
+				throw new ToolError('UNSUPPORTED_IN_BROWSER', `${path}.copy blocks the browser-edition renderer and drops the bridge connection (verified on 4.1.128); ${alternative}. Pass allowUnstable: true to try it anyway`);
 			}
 			if (!has(eda, path, 'copy')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.copy`);
 			}
-			const newUuid = await callMethod(eda, path, 'copy', [sourceUuid, sourceLibraryUuid, resolved, [], newName]);
-			if (!newUuid) {
-				throw new ToolError('COPY_FAILED', `${path}.copy returned no new UUID: the target library may already contain "${newName}"; retry with a different newName`);
+			const warnings: string[] = [];
+			let newUuid: any = null;
+			let copyError: string | null = null;
+			try {
+				newUuid = await callMethod(eda, path, 'copy', [sourceUuid, resolvedSource, resolved, [], newName]);
 			}
-			return ok(action, { kind, sourceUuid, sourceLibraryUuid, targetLibraryUuid: resolved, newName, newUuid: String(newUuid), note: 'operate on the copy afterwards; never modify the system library directly' });
+			catch (error) {
+				copyError = errorText(error);
+			}
+			// 4.1.128 工程库实测：lib_Device.copy 一律抛不透明错误；降级为 create_device 复刻关联（符号 / 封装来自其它库时会被复制进目标库）
+			if (!newUuid && kind === 'device') {
+				const source = await readDevice(eda, sourceUuid, resolvedSource);
+				if (source.item) {
+					const item = source.item;
+					const assocSource = item.association ?? item;
+					const makeRef = async (obj: any, fallbackUuid: any): Promise<Record<string, any> | null> => {
+						const id = obj?.uuid ?? fallbackUuid;
+						if (!id) {
+							return null;
+						}
+						const ref: Record<string, any> = { uuid: String(id), libraryUuid: await realLibraryUuid(eda, String(obj?.libraryUuid ?? resolvedSource)) };
+						if (obj?.type !== undefined) {
+							ref.type = obj.type;
+						}
+						return ref;
+					};
+					const symbolRef = await makeRef(assocSource.symbol, assocSource.symbolUuid);
+					const footprintRef = await makeRef(assocSource.footprint, assocSource.footprintUuid);
+					const modelRef = await makeRef(assocSource.model3D, assocSource.model3DUuid);
+					const association: Record<string, any> = {};
+					if (assocSource.symbolType !== undefined) {
+						association.symbolType = assocSource.symbolType;
+					}
+					if (symbolRef) {
+						association.symbol = symbolRef;
+						association.symbolUuid = symbolRef.uuid;
+					}
+					if (footprintRef) {
+						association.footprint = footprintRef;
+						association.footprintUuid = footprintRef.uuid;
+					}
+					if (modelRef) {
+						association.model3D = modelRef;
+					}
+					try {
+						newUuid = await eda.lib_Device.create(resolved, newName, Array.isArray(item.classification) ? item.classification : [], association, item.description ?? undefined, item.property ?? undefined);
+					}
+					catch (createError) {
+						throw new ToolError('COPY_FAILED', `${path}.copy failed (${copyError ?? 'returned no new UUID'}) and the create_device fallback also threw: ${errorText(createError)}`);
+					}
+					if (newUuid) {
+						warnings.push(`lib_Device.copy failed on this version (${copyError ?? 'returned no new UUID'}); created a new device with the source's symbol / footprint association instead — check its properties in the library editor`);
+					}
+				}
+			}
+			if (!newUuid) {
+				throw new ToolError('COPY_FAILED', copyError
+					? `${path}.copy threw: ${copyError}`
+					: `${path}.copy returned no new UUID: the target library may already contain "${newName}"; retry with a different newName`);
+			}
+			newUuid = String(newUuid);
+			// 回读核对名称：4.1.128 实测 copy 忽略 newName，副本沿用源名称 —— 如实告警，不伪称已改名
+			let copied: any = null;
+			try {
+				if (kind === 'device') {
+					copied = (await readDevice(eda, newUuid, resolved, newName)).item;
+				}
+				else {
+					copied = await (eda as any)[path].get(newUuid, resolved);
+				}
+			}
+			catch { /* 回读失败仅告警 */ }
+			const copiedName = copied?.name ?? copied?.footprintName ?? copied?.symbolName ?? null;
+			if (copied && copiedName !== null && String(copiedName) !== newName) {
+				warnings.push(`the copy is named "${String(copiedName)}" instead of "${newName}" (this version ignores the newName argument); rename it with modify_entry`);
+			}
+			return ok(action, { kind, sourceUuid, sourceLibraryUuid, targetLibraryUuid: resolved, newName, newUuid, actualName: copiedName, note: 'operate on the copy afterwards; never modify the system library directly' }, warnings);
 		}
 		case 'create_device':
 		case 'create_footprint':
 		case 'create_symbol': {
 			const kind = action === 'create_device' ? 'device' : action === 'create_footprint' ? 'footprint' : 'symbol';
 			const libraryUuid = String(requireArg(args, 'libraryUuid', action));
+			const resolvedLibraryUuid = await realLibraryUuid(eda, libraryUuid);
 			const name = requireArg(args, 'name', action);
 			const systemUuid = has(eda, 'lib_LibrariesList', 'getSystemLibraryUuid') ? await eda.lib_LibrariesList.getSystemLibraryUuid().catch(() => null) : null;
 			rejectSystemLibrary(libraryUuid, systemUuid);
+			const wizard = args.wizard && typeof args.wizard === 'object' ? args.wizard : null;
+			if (wizard) {
+				// 3.2.217 浏览器版实测：openInEditor 打开条目编辑页会阻塞渲染线程，向导返回 false 仅建骨架（r8：封装 71s、符号约 2min）。
+				// 必须在 create 之前拒绝，否则会在目标库里留下空骨架（r9 实测）
+				const gatePath = kind === 'symbol' ? 'lib_Symbol.openInEditor / generateSymbolByWizard' : 'lib_Footprint.openInEditor / generateFootprintByWizard';
+				rejectOnLegacyBrowser(eda, gatePath, 'Build footprint / symbol geometry in the desktop client; on 3.x browser editions create_footprint / create_symbol only create an empty skeleton.');
+			}
 			const warnings: string[] = [];
 			let uuid: any = null;
 			try {
@@ -577,19 +773,20 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					if (!has(eda, 'lib_Device', 'create')) {
 						throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks lib_Device.create (verified present on 4.1.128, beta)');
 					}
-					uuid = await eda.lib_Device.create(libraryUuid, name, Array.isArray(args.classification) ? args.classification : [], args.association ?? undefined, args.description ?? undefined, args.property ?? undefined);
+					const association = await normalizeAssociation(eda, args.association);
+					uuid = await eda.lib_Device.create(resolvedLibraryUuid, name, Array.isArray(args.classification) ? args.classification : [], association ?? undefined, args.description ?? undefined, args.property ?? undefined);
 				}
 				else if (kind === 'footprint') {
 					if (!has(eda, 'lib_Footprint', 'create')) {
 						throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks lib_Footprint.create (verified present on 4.1.128, beta)');
 					}
-					uuid = await eda.lib_Footprint.create(libraryUuid, name, Array.isArray(args.classification) ? args.classification : [], args.description ?? undefined, args.otherProperty ?? undefined, args.model3D ?? undefined);
+					uuid = await eda.lib_Footprint.create(resolvedLibraryUuid, name, Array.isArray(args.classification) ? args.classification : [], args.description ?? undefined, args.otherProperty ?? undefined, args.model3D ?? undefined);
 				}
 				else if (kind === 'symbol') {
 					if (!has(eda, 'lib_Symbol', 'create')) {
 						throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks lib_Symbol.create');
 					}
-					uuid = await eda.lib_Symbol.create(libraryUuid, name, Array.isArray(args.classification) ? args.classification : []);
+					uuid = await eda.lib_Symbol.create(resolvedLibraryUuid, name, Array.isArray(args.classification) ? args.classification : []);
 				}
 				else {
 					throw new ToolError('INVALID_PARAM', 'kind supports only device / footprint / symbol');
@@ -604,12 +801,19 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				throw new ToolError('CREATE_FAILED', `${kind} creation threw: ${detail === 'null' ? '(the editor returned an empty error — usually the library editor was busy or the name already exists)' : detail}. Name "${name}" in library ${libraryUuid}; search the library first, then retry with a different name if needed`);
 			}
 			if (!uuid) {
-				throw new ToolError('CREATE_FAILED', `${kind} creation failed: the target library may already contain "${name}"`);
+				let hint = '';
+				if (legacyBrowserUnstable(eda)) {
+					const projectUuid = has(eda, 'lib_LibrariesList', 'getProjectLibraryUuid') ? await eda.lib_LibrariesList.getProjectLibraryUuid().catch(() => null) : null;
+					if (libraryUuid === 'project' || (projectUuid && String(libraryUuid) === String(projectUuid))) {
+						// 3.2.217 浏览器版实测（r9）：工程库上 lib_Footprint.create / lib_Symbol.create 返回 undefined，个人库可用
+						hint = ' (on EDA 3.x browser editions the project library returns nothing from lib_Footprint.create / lib_Symbol.create — use the personal library or the desktop client)';
+					}
+				}
+				throw new ToolError('CREATE_FAILED', `${kind} creation failed: the target library may already contain "${name}"${hint}`);
 			}
 			uuid = String(uuid);
 
 			// 几何通道 A：向导参数化生成（v4.1.109+；会先清空画布图元，只用于新建条目）
-			const wizard = args.wizard && typeof args.wizard === 'object' ? args.wizard : null;
 			if (wizard) {
 				const geometryPath = kind === 'symbol' ? 'lib_Symbol' : 'lib_Footprint';
 				const wizardMethod = kind === 'symbol' ? 'generateSymbolByWizard' : 'generateFootprintByWizard';
@@ -620,44 +824,61 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					warnings.push('this version lacks openInEditor / closeDocument; cannot activate the editor page, geometry not generated');
 				}
 				else {
-					const tabId = await (eda as any)[geometryPath].openInEditor(uuid, libraryUuid);
-					let generated = false;
-					let saved = false;
+					let tabId: any = null;
 					try {
-						if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
-							// 限时等待：3.2 浏览器版该方法存在但可能永不 resolve
-							if (!await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000)) {
-								warnings.push('waitForDocumentReady did not return within 8000ms; continuing with the wizard call and verifying by read-back');
-							}
-						}
-						const generatedResult = await (eda as any)[geometryPath][wizardMethod](wizard);
-						generated = generatedResult === true;
-						if (!generated) {
-							// false = 本次同步未完成（锁定图元 / 确认框推迟），不保证画布未被改动（§4.4.8）
-							warnings.push('wizard returned false: generation was deferred (locked primitives / confirmation dialog) or params invalid; canvas state unknown — confirm with render / getGeometry and retry if needed');
-						}
-						// 关闭编辑页会丢弃未保存内容（closeDocument 文档明确要求先 save）；
-						// 封装的文档源码又只在保存后可由 getDocumentSource 读出——不保存就会出现
-						// 「几何在、get_source 读不到」的状态。封装编辑页用 pcb_Document.save，符号用 sch_Document.save。
-						const savePath = kind === 'symbol' ? 'sch_Document' : 'pcb_Document';
-						if (generated && has(eda, savePath, 'save')) {
-							try {
-								saved = (await (eda as any)[savePath].save()) === true;
-							}
-							catch { /* 保存失败在下面对比中提示 */ }
-							if (!saved) {
-								warnings.push(`the generated ${kind} document was not saved (${savePath}.save returned false); closing the editor tab may discard the geometry — reopen the entry, save it in EDA, then verify with get_source / render_entry`);
-							}
-						}
+						// 4.1.128 工程库实测：openInEditor 必须传真实工程 UUID，传 "project" 会抛不透明错误
+						tabId = await (eda as any)[geometryPath].openInEditor(uuid, resolvedLibraryUuid);
 					}
-					finally {
+					catch (error) {
+						warnings.push(`openInEditor failed (${errorText(error)}); skeleton created (${uuid}) but geometry was not generated`);
+					}
+					if (tabId) {
+						let generated = false;
+						let saved = false;
 						try {
-							await eda.dmt_EditorControl.closeDocument(tabId);
+							if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
+								// 限时等待：3.2 浏览器版该方法存在但可能永不 resolve
+								if (!await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000)) {
+									warnings.push('waitForDocumentReady did not return within 8000ms; continuing with the wizard call and verifying by read-back');
+								}
+							}
+							if (has(eda, 'dmt_EditorControl', 'activateDocument')) {
+								// 4.1.128 实测：不激活新打开的编辑页，generate*ByWizard 会直接返回 false
+								try {
+									await eda.dmt_EditorControl.activateDocument(tabId);
+									await sleep(ctx.host, 300);
+								}
+								catch { /* 激活失败时继续尝试，由 generated 结果体现 */ }
+							}
+							const generatedResult = await (eda as any)[geometryPath][wizardMethod](wizard);
+							generated = generatedResult === true;
+							if (!generated) {
+								// false = 本次同步未完成（锁定图元 / 确认框推迟），不保证画布未被改动（§4.4.8）
+								warnings.push('wizard returned false: generation was deferred (locked primitives / confirmation dialog) or params invalid; canvas state unknown — confirm with render / getGeometry and retry if needed');
+							}
+							// 关闭编辑页会丢弃未保存内容（closeDocument 文档明确要求先 save）；
+							// 封装的文档源码又只在保存后可由 getDocumentSource 读出——不保存就会出现
+							// 「几何在、get_source 读不到」的状态。封装编辑页用 pcb_Document.save，符号用 sch_Document.save。
+							const savePath = kind === 'symbol' ? 'sch_Document' : 'pcb_Document';
+							if (generated && has(eda, savePath, 'save')) {
+								try {
+									saved = (await (eda as any)[savePath].save()) === true;
+								}
+								catch { /* 保存失败在下面对比中提示 */ }
+								if (!saved) {
+									warnings.push(`the generated ${kind} document was not saved (${savePath}.save returned false); closing the editor tab may discard the geometry — reopen the entry, save it in EDA, then verify with get_source / render_entry`);
+								}
+							}
 						}
-						catch { /* ignore */ }
+						finally {
+							try {
+								await eda.dmt_EditorControl.closeDocument(tabId);
+							}
+							catch { /* ignore */ }
+						}
+						warnings.push('the wizard clears canvas primitives first (keyword attribute texts kept); units are millimetres');
+						return ok(action, { kind, uuid, name, geometry: generated ? 'wizard' : 'wizard-failed', generated, saved }, warnings);
 					}
-					warnings.push('the wizard clears canvas primitives first (keyword attribute texts kept); units are millimetres');
-					return ok(action, { kind, uuid, name, geometry: generated ? 'wizard' : 'wizard-failed', generated, saved }, warnings);
 				}
 			}
 
@@ -675,6 +896,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			const uuid = requireArg(args, 'uuid', action);
 			const libraryUuid = requireArg(args, 'libraryUuid', action);
+			// 4.1.128 工程库实测：getDocumentSource / updateDocumentSource / openInEditor 需要真实工程 UUID，传 "project" 会抛错
+			const resolvedLibraryUuid = await realLibraryUuid(eda, libraryUuid);
 			const path = kind === 'symbol' ? 'lib_Symbol' : 'lib_Footprint';
 			const NOTE = '3.0 (efoo) source JSON; read the whole source back before rewriting, edit by explicit coordinates, never author from scratch; write back with update_source';
 			if (action === 'get_source') {
@@ -687,7 +910,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					const readSource = async (): Promise<any> => {
 						try {
 							// 限时读取：返回慢可以等，不能把整个任务循环无限挂住
-							return await withTimeout(ctx.host, (eda as any)[path].getDocumentSource(uuid, libraryUuid), 8000, `${path}.getDocumentSource`);
+							return await withTimeout(ctx.host, (eda as any)[path].getDocumentSource(uuid, resolvedLibraryUuid), 8000, `${path}.getDocumentSource`);
 						}
 						catch (error) {
 							if (error instanceof ToolError && error.code === 'TOOL_TIMEOUT') {
@@ -704,7 +927,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 						// 只有编辑页打开后才可读：打开 → 读取 → 关页，不写入任何内容。
 						// 3.x 浏览器版打开编辑页会拖断桥接（3.2.217 实测），不尝试。
 						try {
-							openedTab = await (eda as any)[path].openInEditor(uuid, libraryUuid);
+							openedTab = await (eda as any)[path].openInEditor(uuid, resolvedLibraryUuid);
 						}
 						catch { /* 打开失败时按空值处理，下面给出错误 */ }
 						if (openedTab) {
@@ -746,7 +969,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 				let tabId: any;
 				try {
-					tabId = await (eda as any)[path].openInEditor(uuid, libraryUuid);
+					tabId = await (eda as any)[path].openInEditor(uuid, resolvedLibraryUuid);
 				}
 				catch (error) {
 					throw new ToolError('SOURCE_READ_FAILED', `${path}.openInEditor threw: ${errorText(error)}`);
@@ -771,6 +994,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 				return ok(action, { kind, uuid, libraryUuid, tabId, source: text, note: NOTE });
 			}
+			// 3.2.217 浏览器版实测：updateDocumentSource 对非法源码也返回 true，而 getDocumentSource 阻塞渲染线程无法回读校验，
+			// 写坏无法发现（伪成功），调用前拒绝
+			if (legacyBrowserUnstable(eda)) {
+				throw new ToolError('UNSUPPORTED_IN_BROWSER', `${path}.updateDocumentSource cannot be used safely on EDA 3.x browser editions: getDocumentSource blocks the renderer so the write can be neither read back nor validated, and the API returns true even for invalid source content (verified on 3.2.217) — a bad write silently corrupts the entry. Edit the entry in the desktop client, or generate geometry with the wizard in the desktop client.`);
+			}
 			if (!has(eda, path, 'updateDocumentSource')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.updateDocumentSource; rewrite the geometry with create + wizard instead`);
 			}
@@ -780,6 +1008,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const normalize = (text: string) => text
 				.replace(/\s+/g, '')
 				.replace(/"updateTime":\d+/g, '')
+				.replace(/"ticket":\d+/g, '')
+				.replace(/"firstTicket":\d+/g, '')
 				.replace(/"version":"?\d+"?/g, '');
 			// 写前先读：内容与已存内容完全一致时不做写入。4.1.128 实测接口对同样的 no-op
 			// 有时返回 false、有时返回 true，只有写前比较才能确定性地区分「没改」和「改失败」
@@ -787,7 +1017,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (!legacyBrowserUnstable(eda) && has(eda, path, 'getDocumentSource')) {
 				let beforeText = '';
 				try {
-					const before = await (eda as any)[path].getDocumentSource(uuid, libraryUuid);
+					const before = await (eda as any)[path].getDocumentSource(uuid, resolvedLibraryUuid);
 					beforeText = typeof before === 'string' ? before : before ? JSON.stringify(before) : '';
 				}
 				catch { /* 读不到就照常写 */ }
@@ -797,7 +1027,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			let updated: any;
 			try {
-				updated = await (eda as any)[path].updateDocumentSource(uuid, libraryUuid, submitted);
+				updated = await (eda as any)[path].updateDocumentSource(uuid, resolvedLibraryUuid, submitted);
 			}
 			catch (error) {
 				throw new ToolError('UPDATE_FAILED', `${path}.updateDocumentSource threw: ${errorText(error)}`);
@@ -812,7 +1042,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				for (let attempt = 0; attempt < 3; attempt++) {
 					await sleep(ctx.host, attempt === 0 ? 400 : 500);
 					try {
-						const current = await (eda as any)[path].getDocumentSource(uuid, libraryUuid);
+						const current = await (eda as any)[path].getDocumentSource(uuid, resolvedLibraryUuid);
 						currentText = typeof current === 'string' ? current : current ? JSON.stringify(current) : '';
 						readbackOk = true;
 					}
@@ -822,12 +1052,101 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					}
 				}
 			}
-			const applied = readbackOk && normalize(currentText) === normalize(submitted);
+			let editorUsed = false;
+			if (!(readbackOk && normalize(currentText) === normalize(submitted)) && !readbackDisabled && isDesktopEdition(eda) && has(eda, path, 'openInEditor') && has(eda, 'dmt_EditorControl', 'closeDocument')) {
+				// 4.1.128 实测：符号 updateDocumentSource 在编辑页未打开时返回 true 但不落库；
+				// 打开并激活编辑页后重写再保存即可生效（封装已落库时不会走到这里）
+				let tabId: any = null;
+				try {
+					tabId = await (eda as any)[path].openInEditor(uuid, resolvedLibraryUuid);
+					if (tabId) {
+						if (has(eda, 'dmt_EditorControl', 'waitForDocumentReady')) {
+							await settleWithin(ctx.host, () => eda.dmt_EditorControl.waitForDocumentReady(tabId), 8000);
+						}
+						if (has(eda, 'dmt_EditorControl', 'activateDocument')) {
+							try {
+								await eda.dmt_EditorControl.activateDocument(tabId);
+								await sleep(ctx.host, 300);
+							}
+							catch { /* 激活失败时继续，由回读结果决定 */ }
+						}
+						try {
+							updated = await (eda as any)[path].updateDocumentSource(uuid, resolvedLibraryUuid, submitted);
+							editorUsed = true;
+						}
+						catch { /* 保留首次写入结果 */ }
+						await sleep(ctx.host, 400);
+						const savePath = kind === 'symbol' ? 'sch_Document' : 'pcb_Document';
+						if (has(eda, savePath, 'save')) {
+							try {
+								await (eda as any)[savePath].save();
+							}
+							catch { /* 保存失败由回读体现 */ }
+							await sleep(ctx.host, 400);
+						}
+						for (let attempt = 0; attempt < 3; attempt++) {
+							try {
+								const current = await (eda as any)[path].getDocumentSource(uuid, resolvedLibraryUuid);
+								currentText = typeof current === 'string' ? current : current ? JSON.stringify(current) : '';
+								readbackOk = true;
+							}
+							catch { /* 回读失败继续重试 */ }
+							if (readbackOk && normalize(currentText) === normalize(submitted)) {
+								break;
+							}
+							await sleep(ctx.host, 400);
+						}
+					}
+				}
+				catch { /* 打开编辑页失败时按原回读结果处理 */ }
+				finally {
+					if (tabId) {
+						try {
+							await eda.dmt_EditorControl.closeDocument(tabId);
+						}
+						catch { /* ignore */ }
+					}
+				}
+			}
+			// 编辑页保存后 EDA 会重排源码（ticket / PART id / 补系统属性），无法逐字比对；
+			// 语义校验：几何图元计数一致，且提交源码里的属性值全部保留
+			const geometrySignature = (text: string) => {
+				const metadata = new Set(['DOCHEAD', 'META', 'PART', 'ATTR']);
+				const counts: Record<string, number> = {};
+				for (const line of text.split('\n')) {
+					const match = line.match(/"type":"([A-Z_]+)"/);
+					if (match && !metadata.has(match[1])) {
+						counts[match[1]] = (counts[match[1]] || 0) + 1;
+					}
+				}
+				return counts;
+			};
+			const sameCounts = (a: Record<string, number>, b: Record<string, number>) => {
+				const keys = Object.keys(a);
+				return keys.length === Object.keys(b).length && keys.every(key => a[key] === b[key]);
+			};
+			const collectValues = (text: string) => new Set([...text.matchAll(/"value":"([^"]*)"/g)].map(match => match[1]));
+			const submittedValues = collectValues(submitted);
+			const storedValues = collectValues(currentText);
+			const semanticMatch = editorUsed && readbackOk
+				&& sameCounts(geometrySignature(submitted), geometrySignature(currentText))
+				&& [...submittedValues].every(value => storedValues.has(value));
+			const applied = (readbackOk && normalize(currentText) === normalize(submitted)) || semanticMatch;
 			if (applied) {
 				if (updated !== true) {
 					return ok(action, { kind, uuid, libraryUuid, updated: false, unchanged: true }, ['updateDocumentSource returned false but the stored source already equals the submitted source (nothing to write); no change was made']);
 				}
-				return ok(action, { kind, uuid, libraryUuid, updated: true, verified: true }, ['after writing back, confirm the geometry took effect with getGeometry / render_entry']);
+				const notes: string[] = [];
+				if (semanticMatch && normalize(currentText) !== normalize(submitted)) {
+					notes.push('the entry editor rewrote the stored source (ids / tickets / system attributes normalized by EDA), but the geometry primitive counts and attribute values match the submitted source');
+				}
+				if (editorUsed) {
+					notes.push('applied through the opened editor tab (this version only persists the source when the entry editor is open); confirm the geometry took effect with getGeometry / render_entry');
+				}
+				else {
+					notes.push('after writing back, confirm the geometry took effect with getGeometry / render_entry');
+				}
+				return ok(action, { kind, uuid, libraryUuid, updated: true, verified: true }, notes);
 			}
 			if (!readbackOk) {
 				// 没有回读能力时只能信返回值
@@ -849,6 +1168,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const kind = String(optionalArg(args, 'kind', 'device'));
 			const uuid = requireArg(args, 'uuid', action);
 			const libraryUuid = requireArg(args, 'libraryUuid', action);
+			const resolvedLibraryUuid = await realLibraryUuid(eda, libraryUuid);
 			const systemUuid = has(eda, 'lib_LibrariesList', 'getSystemLibraryUuid') ? await eda.lib_LibrariesList.getSystemLibraryUuid().catch(() => null) : null;
 			rejectSystemLibrary(libraryUuid, systemUuid);
 			const path = kind === 'footprint' ? 'lib_Footprint' : kind === 'symbol' ? 'lib_Symbol' : kind === 'device' ? 'lib_Device' : '';
@@ -923,20 +1243,20 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					propertyChecks.push({ bag: 'otherProperty', key, value });
 				}
 			}
-			const association = args.association as any;
+			const association = await normalizeAssociation(eda, args.association);
 			if (name === undefined && description === undefined && property === undefined && association === undefined && args.classification === undefined) {
 				throw new ToolError('INVALID_PARAM', 'modify requires at least one field to change (name / description / classification / otherProperty / property / parameters / association)');
 			}
 			let modified: any;
 			try {
 				if (kind === 'device') {
-					modified = await eda.lib_Device.modify(uuid, libraryUuid, name, classification, association, description, property);
+					modified = await eda.lib_Device.modify(uuid, resolvedLibraryUuid, name, classification, association, description, property);
 				}
 				else if (kind === 'footprint') {
-					modified = await eda.lib_Footprint.modify(uuid, libraryUuid, name, classification, description, property);
+					modified = await eda.lib_Footprint.modify(uuid, resolvedLibraryUuid, name, classification, description, property);
 				}
 				else {
-					modified = await eda.lib_Symbol.modify(uuid, libraryUuid, name, classification, description, property);
+					modified = await eda.lib_Symbol.modify(uuid, resolvedLibraryUuid, name, classification, description, property);
 				}
 			}
 			catch (error) {
@@ -947,10 +1267,30 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			// 回读校验：名称 / 描述必须等于新值，否则按伪成功报错
 			let verify: any = null;
-			try {
-				verify = await (eda as any)[path].get(uuid, libraryUuid);
+			if (kind === 'device') {
+				// 4.1.128 工程库 lib_Device.get 会抛错，回退 search；search 条目没有结构化 property，补出等价字段供属性校验
+				const read = await readDevice(eda, uuid, resolvedLibraryUuid, name);
+				verify = read.item;
+				if (verify && !verify.property && verify.otherProperty) {
+					const other = verify.otherProperty;
+					verify.property = {
+						designator: other.Designator ?? other.designator,
+						addIntoBom: other['Add into BOM'] ?? other.addIntoBom,
+						addIntoPcb: other['Convert to PCB'] ?? other.addIntoPcb,
+						manufacturer: verify.manufacturer ?? other.Manufacturer,
+						manufacturerId: verify.manufacturerId ?? other['Manufacturer ID'],
+						supplier: verify.supplier ?? other.Supplier,
+						supplierId: verify.supplierId ?? other['Supplier Part'],
+						otherProperty: other,
+					};
+				}
 			}
-			catch { /* 回读失败按未生效处理 */ }
+			else {
+				try {
+					verify = await (eda as any)[path].get(uuid, resolvedLibraryUuid);
+				}
+				catch { /* 回读失败按未生效处理 */ }
+			}
 			const mismatches: string[] = [];
 			if (name !== undefined && verify && String(verify.name ?? verify.footprintName ?? verify.symbolName ?? '') !== name) {
 				mismatches.push(`name is still ${String(verify.name ?? verify.footprintName ?? verify.symbolName ?? '')}`);
@@ -989,21 +1329,19 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const desktop = isDesktopEdition(eda);
 			let path = kind === 'symbol' ? 'lib_Symbol' : 'lib_Footprint';
 			let renderUuid = uuid;
-			let renderLibraryUuid = libraryUuid;
-			let source: any = kind === 'symbol' ? { symbolUuid: uuid, libraryUuid } : { footprintUuid: uuid, libraryUuid };
+			let renderLibraryUuid = await realLibraryUuid(eda, libraryUuid);
+			let source: any = kind === 'symbol' ? { symbolUuid: uuid, libraryUuid: renderLibraryUuid } : { footprintUuid: uuid, libraryUuid: renderLibraryUuid };
 			if (kind === 'device') {
 				// 器件条目没有自己的渲染图：按 association 解析关联的符号 / 封装
-				let device: any = null;
-				try {
-					device = await eda.lib_Device?.get?.(uuid, libraryUuid);
-				}
-				catch { /* 下面统一报错 */ }
-				const association = device?.association ?? device?.Association ?? {};
+				// 4.1.128 工程库 lib_Device.get 会抛错，回退 search 读取
+				const device = (await readDevice(eda, uuid, renderLibraryUuid)).item;
+				// get 返回 association；search 回退条目把 symbol / footprint 直接放在顶层
+				const association = device?.association ?? device?.Association ?? device ?? {};
 				const refOf = (ref: any, fallbackUuid: any, fallbackLibrary: any) => {
 					if (ref?.uuid) {
-						return { uuid: String(ref.uuid), libraryUuid: String(ref.libraryUuid ?? fallbackLibrary ?? libraryUuid) };
+						return { uuid: String(ref.uuid), libraryUuid: String(ref.libraryUuid ?? fallbackLibrary ?? renderLibraryUuid) };
 					}
-					return fallbackUuid ? { uuid: String(fallbackUuid), libraryUuid: String(fallbackLibrary ?? libraryUuid) } : null;
+					return fallbackUuid ? { uuid: String(fallbackUuid), libraryUuid: String(fallbackLibrary ?? renderLibraryUuid) } : null;
 				};
 				const symbolRef = refOf(association.symbol, association.symbolUuid, association.symbolLibraryUuid);
 				const footprintRef = refOf(association.footprint, association.footprintUuid, association.footprintLibraryUuid);

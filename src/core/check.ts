@@ -166,6 +166,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			throw new ToolError('INVALID_PARAM', 'target supports only schematic / pcb');
 		}
 		case 'get_unrouted': {
+			// 3.2.217 浏览器版实测：getCalculatingRatlineStatus / startCalculatingRatline / getRatlines 阻塞渲染线程（r7/r8 挂死约 5 分钟），调用前拒绝
+			rejectOnLegacyBrowser(eda, 'pcb_Document.getRatlines', 'Check unconnected nets in the desktop client, or inspect eda_pcb get_snapshot counts on 3.x browser editions.');
 			await requireDocType(eda, DOC_TYPE_PCB, 'PCB');
 			if (!has(eda, 'pcb_Document', 'getRatlines')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks pcb_Document.getRatlines; cannot read ratlines / unconnected nets');

@@ -359,7 +359,9 @@ async function beginCommandGroup(eda: any): Promise<string> {
  *    已完成的编辑保留而不是被回滚。
  */
 export async function withCommandGroup(eda: any, fn: () => Promise<void>): Promise<{ grouped: boolean; rolledBack: boolean; recoveredGroup?: string }> {
-	if (!has(eda, 'pcb_Document', 'beginCommandGroup')) {
+	// 3.2.217 浏览器版实测：pcb_Document.beginCommandGroup 会阻塞渲染线程（挂起 >100s，运行时被拖死），
+	// 而图元 delete / create 本身正常（各约 0.7s）。旧浏览器版绕过 commandGroup，顺序执行并返回 grouped:false。
+	if (legacyBrowserUnstable(eda) || !has(eda, 'pcb_Document', 'beginCommandGroup')) {
 		await fn();
 		return { grouped: false, rolledBack: false };
 	}

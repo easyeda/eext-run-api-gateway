@@ -392,6 +392,16 @@ export class EdaExecutor {
 				throw new ToolError('BAD_ARGS', `insufficient args: ${property}.${method} needs at least ${required.required} parameters (${required.names.join(', ')}), got ${args.length}`);
 			}
 		}
-		return await fn.apply(target, args);
+		try {
+			return await fn.apply(target, args);
+		}
+		catch (error) {
+			// 3.2 浏览器版部分 sys_* 方法存在但一调用就抛「非半、全离线客户端环境无法调用本接口」：
+			// 统一归为浏览器能力差异，避免被当成普通 TOOL_ERROR；保留 EDA 原始消息
+			if (!this.isClient() && /^sys_/i.test(String(className || '')) && !(error instanceof ToolError)) {
+				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `system API ${property}.${method} is unavailable in the browser edition: ${describeError(error)}`);
+			}
+			throw error;
+		}
 	}
 }

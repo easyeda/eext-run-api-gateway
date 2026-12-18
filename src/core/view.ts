@@ -4,7 +4,7 @@
  */
 import type { ToolCtx } from './tool-kit';
 import { openDocumentByUuid } from './project';
-import { blobToBase64, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, settleWithin, sleep, ToolError } from './tool-kit';
+import { blobToBase64, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, rejectOnLegacyBrowser, settleWithin, sleep, ToolError } from './tool-kit';
 
 const MIME_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
 
@@ -59,6 +59,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			let tabId = args.tabId ?? null;
 			if (action === 'take_screenshot_3d') {
+				// 3.2.217 浏览器版实测：openPcb3DPreview / 3D 预览会把 runtime 打挂（TASK_UNKNOWN，之后不再认领任务），调用前拒绝
+				rejectOnLegacyBrowser(eda, 'dmt_EditorControl.openPcb3DPreview', 'Use take_screenshot (2D) on 3.x browser editions, or capture 3D in the desktop client.');
 				// 3D 预览：目标必须是 PCB；tabId 省略时取当前激活 PCB
 				if (!tabId) {
 					const doc = await currentDocument(eda);
@@ -105,6 +107,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			return ok(action, { ...saved, previewType: action === 'take_screenshot_3d' ? '3d' : '2d', previewTabId: action === 'take_screenshot_3d' ? tabId : null }, warnings);
 		}
 		case 'render_page': {
+			// 3.2.217 浏览器版实测：sch_Document.renderRegion 会把 runtime 打挂（TASK_UNKNOWN，之后不再认领任务），调用前拒绝
+			rejectOnLegacyBrowser(eda, 'sch_Document.renderRegion', 'Render the schematic page in the desktop client, or use take_screenshot (2D) on 3.x browser editions.');
 			// 原理图渲染图：sch_Document.renderRegion（Source 信封，v4.1.83+；要求工程已在前端打开，图页不必激活）
 			if (!has(eda, 'sch_Document', 'renderRegion')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks sch_Document.renderRegion (v4.1.83+)');

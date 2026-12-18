@@ -153,13 +153,14 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
    本身都会阻塞渲染线程并拖断桥接，工具已整体禁用）；返回应很快（秒级），若调用后挂起 / 连接掉线
    （`TASK_UNKNOWN` / `EDA_NOT_CONNECTED`）记 FAIL。
 4. 把需要编辑的系统器件 `copy_entry` 到个人库（**浏览器版**返回 `UNSUPPORTED_IN_BROWSER`——
-   `lib_*.copy` 会阻塞渲染器并拖断扩展连接，属运行时限制，记 SKIP；改用 `create_symbol` /
-   `create_footprint` / `create_device` 自建，或桌面客户端再验证复制）；对副本 `modify_entry` 改描述（描述用顶层 `description`；其余属性键见工具 schema，工具会逐项回读，未落库报 `MODIFY_FAILED`）、`update_source` 回写相同内容
+   `lib_*.copy` 会阻塞渲染器并拖断扩展连接，属运行时限制，记 SKIP；4.x 浏览器版改用 `create_symbol` /
+   `create_footprint` / `create_device` 自建，3.x 浏览器版 `create_*` 只能建空骨架且 `get_source` / `update_source` 不可用，只能直接放置系统器件或到桌面客户端复制）；对副本 `modify_entry` 改描述（描述用顶层 `description`；其余属性键见工具 schema，工具会逐项回读，未落库报 `MODIFY_FAILED`）、`update_source` 回写相同内容
    （工具**无论接口返回什么都回读比对**：内容未变化返回 `ok` + `updated:false` + `unchanged:true` + warning，属正常，不要重试；
    改了内容但回读仍是旧值必须返回 `UPDATE_FAILED`，返回 `ok` 即记 FAIL）。
-   3.x 浏览器版会跳过写前比较与回读校验（`getDocumentSource` 阻塞渲染线程），返回 `verified:false` + warning 属预期，
-   需再用 `getGeometry` / `render_entry` 确认几何；出现挂起 / 掉线记 FAIL。
+   3.x 浏览器版 `get_source` 报 `SOURCE_READ_FAILED`、`update_source` 直接报 `UNSUPPORTED_IN_BROWSER`（r13 实测 `updateDocumentSource` 对非法源码也返回 true 且无法回读校验），均为预期的平台限制（SKIP）；出现挂起 / 掉线记 FAIL。
 5. 若需要自建器件：`create_symbol` / `create_footprint` / `create_device`，再用 `bind_footprint` 绑定；
+   **3.x 浏览器版**带 `wizard` 的 `create_footprint` / `create_symbol` 直接返回 `UNSUPPORTED_IN_BROWSER`（r8 实测向导返回 false 仅建骨架，封装耗时 71s、符号约 2min），记录为平台限制（SKIP）；
+   只能创建空骨架，几何在桌面客户端生成（r9 实测工程库 `"project"` 上 `lib_Footprint.create` / `lib_Symbol.create` 返回空，骨架建到个人库）；`get_source` / `update_source` 在 3.x 浏览器版均直接拒绝（见上）。
    用 `wizard` 生成封装后工具会先保存编辑页再关闭（返回 `saved`）；`saved:true` 时紧接着 `get_source`
    必须读得到源码（回归项：未保存过的封装只有打开编辑页才可读，曾导致 `SOURCE_READ_FAILED`）；
    `saved:false` 记 warning，需人工在 EDA 里打开该封装并保存一次；
@@ -187,6 +188,13 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
    **3.x 浏览器版**不尝试 Source 通道（`sch_SourcePrimitiveComponent.add` 会阻塞渲染线程），直接走画布 create 并带 warning——
    返回 `via:"canvas"` + warning 属正常；若挂起（30s 后 `TASK_UNKNOWN`）或之后调用报 `EDA_NOT_CONNECTED` 记 FAIL，
    并记录为该版本画布放置也不可用（平台限制）。
+   **布局要求（强制，验收逐项核对）**：
+   - **器件不能重叠**：任意两个器件（含位号文字）不得相互覆盖；按 `get_snapshot` 回读的坐标与引脚范围核对。
+   - **导线不能重叠器件**：导线只能从引脚端点引出，沿器件外侧的通道水平 / 垂直走线，不得穿过或压在任何器件图形、位号或引脚文字上。
+   - **网络标识符不能重叠器件**：`add_net_label` 标签与 `add_net_flag` 电源 / 地标志不得压在器件、位号、引脚或其它标签上，且应紧邻所属网络 / 引脚。
+   - **合理、美观、可读**：按信号流向（如电源输入 → 稳压 → 输出 / 负载）从左到右或从上到下排列；器件对齐、间距均匀；
+     导线以短直线为主、少绕行少交叉；同网络标签就近放置；位号文字不被导线或器件遮挡。
+   - 放置 / 移动 / 连线后用 `get_snapshot` 回读坐标核对；发现重叠用 `move_components` 调整（不要靠删除重放），并重画受影响的导线 / 标签。
 3. `move_components` 调整一次位置（验证移动接口）。
 4. `add_wires` 连接：U1.VIN–C1、U1.VOUT–C2、U1.GND–C1/C2.GND、R1–LED1 等；水平/垂直走线，端点落在引脚上。
    优先走 Source 通道（`projectId` / `schematicName` / `pageName` 自动从活动图页反查）；返回 `via:"source"` 表示走 Source。
@@ -195,6 +203,8 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
    用 `get_netlist` 复核是否真的连上（r4 曾把已写入的线误报为 `WIRE_FAILED`）。
    Source 不做吸附：返回 `net: null` + warning 表示这条线没连上网络，必须按 `get_snapshot` 的引脚坐标精确重画。
 5. `add_net_label` 给网络命名（`VIN`、`3V3`、`LED_A`）；`add_net_flag` 放电源（VIN/3V3）与地（GND）标志。
+   **3.x 浏览器版** `sch_PrimitiveAttribute.createNetLabel` 存在但 Promise 永不 resolve（3.2.217 实测白等 119s 到 `TOOL_TIMEOUT`），
+   工具已直接返回 `UNSUPPORTED_IN_BROWSER`（记平台 SKIP），网络命名改用 `add_net_flag` 或桌面客户端。
    标签不吸附：只有落在导线 / 引脚端点上才并网，返回的 warning 会提示这一点；连续快速创建可能滞后，
    用 `get_netlist` 复核，缺网络就稍等后重画该标签（不要重复建整批标签）。
 6. `set_designator` 确认/设置位号（U1、C1、C2、R1、LED1）。
@@ -202,7 +212,7 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
 8. `get_snapshot` 复核器件与引脚。
 
 **验收**：器件齐全、位号唯一、四个网络都有标签、所有引脚都有连接（或由同名网络标签连接）；
-`get_snapshot` 无缺件。
+`get_snapshot` 无缺件；**器件互不重叠、导线不压器件、网络标识符不压器件 / 标签，布局合理可读**（按 `get_snapshot` 坐标核对）。
 
 ### P3 原理图校验
 
@@ -224,18 +234,26 @@ set_layers / set_stackup`。
 1. 先用 `eda_pcb import_changes` 把原理图变更同步到 PCB（原理图 → PCB 的方向）。`eda_schematic import_changes`
    是**反向**（PCB → 原理图）的**全量重导**，会替换原理图侧导线 / 标签：只在确需从 PCB 拉回变更时使用，
    调用后检查返回的 `netsBefore / netsAfter / wiresBefore / wiresAfter` 与 warning，再用 `get_netlist` 复核。
+   **3.x 浏览器版**（r13 实测）：`sch_Document.importChanges` 弹出确认框后 Promise 一直不返回（挂起 >120s），
+   工具在调用前直接返回 `UNSUPPORTED_IN_BROWSER`，记录为平台限制（SKIP），原理图改动同步到 PCB 用 `eda_pcb import_changes`。
    导入前先 `save_document` 保存原理图：导入器读已保存的工程源数据，未保存的画布改动不会导入（r4 实测新放的 U2 未同步）。
    确认 PCB 出现全部位号。工具导入后会自动轮询回读；若仍为 0 个器件，现在会直接报 `IMPORT_EMPTY`
    （不再返回 `applied:true` 的伪成功），**不要重导**：先 `get_snapshot` 确认 PCB 确实为空，再用 `eda_schematic get_snapshot`
    核对原理图内容。导入器读的是**已持久化**的工程源数据：3.x 浏览器版的画布改动必须先 `save_document` 保存原理图，
    否则新器件不会导入（3.2 r4 实测：保存后 5 个画布器件成功导入，未保存的 U2 未导入）。这是流程约束，不是平台限制。
+   注意 3.2 r6 在保存原理图后重导仍只得到 5 个位号（缺 U2）：原因是 3.x 浏览器版忽略 `force`、必弹导入确认对话框，
+   必须用户点确认才真正导入。`importChanges` 的返回时机不稳定：r6 在用户点确认前就返回（用户点确认后 U2 已出现在 PCB，共 6 个位号）；
+   之后实测调用本身可能一直挂到用户点确认（参照 `sch_Document.importChanges` 挂起 >120s），所以工具对这次调用限时 5s，
+   超时按「等待用户确认」处理；回读位号集合仍无变化（含 400ms 后复读）则立即返回 `applied:false` + `pendingConfirmation:true` 与提示——
+   此时请用户在 EDA 里点确认，再用 `get_snapshot` 复核（确认后应出现全部位号）；对话框未关前不要重跑 import_changes。
+   若确认后仍缺件，再按部分导入记录。任务应在约 5s 内返回 `pendingConfirmation:true`，不挂到 600s 任务超时。
 2. `get_snapshot`：核对器件数与原理图一致，记录 `outlineIds`、`counts`、`activeDocument`。
    当前激活文档不是 PCB 时返回 `DOC_NOT_ACTIVE`——这是正常拒绝（所有 pcb 写操作同样如此），用 `open_page` 激活 PCB 后重试；
    激活了 PCB 仍返回全空时，才看 warnings：3.2 浏览器版 PCB 打开但未显示时快照可能全空，
    不要据此判定 PCB 被清空。
-3. `set_outline` 画 30×20 mm 矩形；再以 `replaceExisting: true` 重画 32×22 mm（验证 `deletedIds` 与 `outlineIds`）。
-   **3.x 浏览器版**已有板框时 `replaceExisting: true` 直接返回 `UNSUPPORTED_IN_BROWSER`（删除 layer-11 图元实测挂起 ~10 分钟），
-   记录为平台限制（SKIP）；确需替换时在 EDA 界面删旧板框后传 `replaceExisting:false`。
+3. `set_outline` 画 30×20 mm 矩形（PCB 坐标单位是 mil，**必须换算**：1 mm = 39.37 mil，30×20 mm = 宽 1181.1 × 高 787.4 mil；不要直接传 30×20，那只有 0.76×0.51 mm，板框会小到几乎看不见）；
+   再以 `replaceExisting: true` 重画 32×22 mm（1259.8×866.1 mil，验证 `deletedIds` 与 `outlineIds`）。
+   **3.x 浏览器版**（r11 实测）`replaceExisting: true` 可用：直接删除旧板框并返回 `deletedIds` 与新的 `outlineIds`（底层跳过 commandGroup）。
    板框两种形态都合法：`createdAs:"polyline"`（闭合折线）或 `createdAs:"lines"`（板框层独立直线）；
    调用后 `outlineIds` 必须非空，否则工具应报 `OUTLINE_FAILED`。
 4. `get_stackup` 读层叠；`set_layers` 设 2 层；`set_stackup` 设板厚 1.6 mm：必须把 `get_stackup` 返回的整份 layers 数组
@@ -250,6 +268,12 @@ set_layers / set_stackup`。
 
 **用到**：`eda_pcb place_component / move_components / route_tracks / start_auto_route / add_vias / add_pour /
 add_fill / set_designator / delete_primitives / commit_command_group`、`eda_api`、`eda_call`。
+
+> **3.x 浏览器版（r11/r12 实测）**：图元写操作可用——`set_outline`（含 replaceExisting）、`move_components`、`route_tracks`、
+> `add_vias`、`place_component`、`set_designator`、`delete_primitives`、`add_fill`、`add_pour` 都正常执行（底层跳过 commandGroup，
+> 返回 `grouped:false`；覆铜重建跳过并带 warning，需在 EDA 界面手动重建）。`start_auto_route` 在 3.x 自动改用
+> `pcb_Document.autoRouting`（后台布线，工具轮询导线 / 过孔数稳定后返回，`jobId:null`，`engineUsed:1`）；
+> 仅 `commit_command_group` 仍调用前拒绝 `UNSUPPORTED_IN_BROWSER`，记录为平台 SKIP，**不要绕过门禁用 eda_call 直接调底层接口**。
 
 1. `move_components` 把器件摆到合理位置（电源输入在左、输出在右，LED 在板边）。
 2. `place_component` 放一个测试点/额外无源器件作为探测点（不需要时可在本阶段末尾删除，顺便验证删除）。
@@ -281,8 +305,10 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
    若返回 `incomplete:true`（`failedItems>0` / `state` 为 incomplete/checking/notChecked），视为「未完成」，不能记通过，重跑一次。
 3. `get_unrouted`：`unroutedCount` 必须为 0；不为 0 则回 P5 补线（最多两轮）。工具分页读全飞线，
    只在飞线计算处于 `inactive` 时启动一次计算；返回带「刚启动计算」warning 时等画布稳定后重跑一次再判定。
+   **3.x 浏览器版**直接返回 `UNSUPPORTED_IN_BROWSER`（r8 实测飞线计算接口挂死 runtime 约 5 分钟后自行恢复），记录为平台限制（SKIP）。
 4. `take_screenshot`（2D）、`take_screenshot_3d`（PCB 激活）、`render_page`（原理图；传目标页的 uuid，
    工具会先打开该图页再渲染，返回带「已打开」warning 属正常）。
+   **3.x 浏览器版**：`take_screenshot_3d` 与 `render_page` 都直接返回 `UNSUPPORTED_IN_BROWSER`（r7 实测 3D 预览与 `sch_Document.renderRegion` 都让 runtime 返回 `TASK_UNKNOWN` 并停止认领任务，刷新页面才恢复），记录为平台限制（SKIP），用 2D 截图替代。
 5. `zoom_to_all`、`zoom_to_region`（显式区域）、`zoom_to_selected`（先选中一个对象；没有选中时记录实际返回）。
 
 **验收**：PCB DRC 0 错误、未布线 0；三张图落盘（浏览器版为 base64，保存到输出目录）。
@@ -295,8 +321,10 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
    BOM / 坐标的 `format` 只能是 `csv`（默认）或 `xlsx`，网表类型（`JLCEDA` 等）只属于 `export_netlist`；
    给 `export_bom` 传 `format:"JLCEDA"` 应返回 `INVALID_PARAM`（浏览器版非法 fileType 会拖断连接，属预期拦截）。
    浏览器版 `export_pdf` 预期返回 `EXPORT_PDF_UNSUPPORTED_BROWSER`（PDF 接口会阻塞并导致扩展掉线），
-   记录为已知限制，改用 `eda_view render_page` 出图；桌面版再验证 PDF。
+   记录为已知限制，改用 `eda_view take_screenshot` 2D 出图（3.x 浏览器版 `render_page` 同样不可用；4.x 浏览器版可用 `render_page`）；桌面版再验证 PDF。
    `export_netlist` 的类型走 `format`（如 `Protel2`），它是 `getNetlistFile` 的第二个参数——文件名与类型分开传。
+   浏览器版返回的文件名可能没有扩展名（r13 实测：`export_step` 为 `3D_File`、`export_pick_place` 为 `Pick_Place`），
+   工具会附 warning 提示按 `.step` / `.csv` 后缀保存，属预期。
 2. `save_file`：用 `className` / `method` 再调一次返回文件的接口（如 PCB 制造数据接口）落盘，验证通用兜底；
    类名大小写不敏感（`PCB_ManufactureData` 与 `pcb_ManufactureData` 等价）。
 3. 交叉核对：BOM 位号集合 = PCB 快照位号集合；坐标文件位号数一致；Gerber 至少含顶层/底层/丝印/钻孔。
@@ -484,6 +512,7 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
 | 6 | 组件带 primitiveId | | |
 | 7 | import_changes 重复位号告警 | | |
 | 8 | eda_script 报错带行号 | | |
+| 9 | 原理图布局：器件互不重叠、导线不压器件、网络标识符不压器件 / 标签、整体可读 | | |
 
 ## 6. 版本门槛清单
 
@@ -515,6 +544,7 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
 6. `get_snapshot.components[*].primitiveId` 非空，且能直接用于 `delete_primitives`。
 7. `import_changes` 遇到重复/幽灵位号时给出告警。
 8. `eda_script` 抛错返回 `SCRIPT_ERROR` 且带脚本行号。
+9. 原理图布局（P2）：器件之间不重叠，导线不压器件，网络标识符不压器件 / 标签，整体按信号流向对齐、美观可读。
 
 ## 10. 只用手工界面才能完成的操作
 

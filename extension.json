@@ -6,7 +6,7 @@
 	"version": "2.0.0",
 	"publisher": "EasyEDA",
 	"engines": {
-		"eda": "^3.2.120"
+		"eda": "^3.2.210"
 	},
 	"license": "Apache-2.0",
 	"repository": {

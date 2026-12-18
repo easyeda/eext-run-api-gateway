@@ -5,7 +5,7 @@
  * 新建器件不在本工具（eda_library place）。
  */
 import type { ToolCtx } from './tool-kit';
-import { callMethod, currentDocument, DOC_TYPE_SCHEMATIC_PAGE, findDesignatorAttribute, finiteNumber, has, legacyBrowserUnstable, normalizePoints, ok, optionalArg, requireArg, requireDocType, settleWithin, sleep, ToolError, withTimeout } from './tool-kit';
+import { callMethod, currentDocument, DOC_TYPE_SCHEMATIC_PAGE, findDesignatorAttribute, finiteNumber, has, legacyBrowserUnstable, normalizePoints, ok, optionalArg, rejectOnLegacyBrowser, requireArg, requireDocType, settleWithin, sleep, ToolError, withTimeout } from './tool-kit';
 
 async function requireSch(ctx: ToolCtx): Promise<any> {
 	return await requireDocType(ctx.eda, DOC_TYPE_SCHEMATIC_PAGE, 'schematic page');
@@ -315,6 +315,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		}
 		case 'add_net_label': {
 			await requireSch(ctx);
+			// 3.2.217 实测：createNetLabel 存在但 Promise 永不 resolve（白等 119s 直到 TOOL_TIMEOUT）
+			rejectOnLegacyBrowser(eda, 'sch_PrimitiveAttribute.createNetLabel', 'Use add_net_flag (Power / Ground) on 3.x browser editions, or place net labels in the desktop client.');
 			if (!has(eda, 'sch_PrimitiveAttribute', 'createNetLabel')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks sch_PrimitiveAttribute.createNetLabel (v4+); use add_net_flag (Power / Ground) on v3.2');
 			}
@@ -577,6 +579,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			return ok(action, { deleted }, [...warnings, 'after deleting components / wires, verify connections with eda_check({ action: "get_netlist" })']);
 		}
 		case 'import_changes': {
+			// 3.2.217 浏览器版实测：sch_Document.importChanges 弹出确认框后 Promise 一直不返回（force 被忽略），
+			// 任务挂到超时并可能拖断运行时；调用前拒绝，指向可用的 PCB 侧导入
+			rejectOnLegacyBrowser(eda, 'sch_Document.importChanges', 'Schematic-side import (PCB → schematic) blocks on EDA 3.x browser editions — use eda_pcb import_changes to push schematic changes to the PCB (it shows the confirmation dialog and returns pendingConfirmation), or run the schematic import in the desktop client.');
 			// 方向固定 PCB → 原理图（§4.9）
 			const doc = await currentDocument(eda);
 			if (!doc || Number(doc.documentType) !== DOC_TYPE_SCHEMATIC_PAGE) {

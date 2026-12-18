@@ -6,10 +6,19 @@
  */
 import type { ToolCtx } from './tool-kit';
 import { openDocumentByUuid, handle as projectHandle } from './project';
-import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, findDesignatorAttribute, finiteNumber, has, legacyBrowserUnstable, normalizePoints, ok, optionalArg, poll, polygonSource, rejectOnLegacyBrowser, requireArg, requireDocType, settleWithin, sleep, ToolError, withCommandGroup } from './tool-kit';
+import { booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, findDesignatorAttribute, finiteNumber, has, isLegacyEditor, legacyBrowserUnstable, normalizePoints, ok, optionalArg, poll, polygonSource, rejectOnLegacyBrowser, requireArg, requireDocType, settleWithin, sleep, ToolError, withCommandGroup, withTimeout } from './tool-kit';
 
 async function requirePcb(ctx: ToolCtx): Promise<any> {
 	return await requireDocType(ctx.eda, DOC_TYPE_PCB, 'PCB');
+}
+
+/**
+ * 3.x 浏览器版 PCB 写操作会阻塞渲染线程：3.2.217 实测 move_components 挂死并拖垮整个 runtime
+ * （TASK_UNKNOWN、consumer 消失，只能刷新页面恢复）。未逐一验证的写接口统一在调用前拒绝。
+ * 3.2 已验证可用的只剩只读 get_snapshot、set_outline（不替换旧板框）与 import_changes。
+ */
+function rejectPcbWrite(eda: any, api: string): void {
+	rejectOnLegacyBrowser(eda, api, 'PCB primitive writes (create / modify / delete) work on 3.x browser editions without command groups; only the command-group APIs block the renderer there.');
 }
 
 /**
@@ -70,6 +79,11 @@ async function countPrimitiveIds(eda: any, path: string, method = 'getAllPrimiti
 
 /** 布局 / 删除后重建覆铜，避免 DRC 出现大面积假违规 */
 async function rebuildCopper(eda: any, warnings: string[]): Promise<boolean> {
+	if (legacyBrowserUnstable(eda)) {
+		// 3.2.217 浏览器版实测：pcb_PrimitivePour.rebuildAllCopperRegions 阻塞渲染线程（>40s 不返回，运行时被拖死）
+		warnings.push('copper rebuild (pcb_PrimitivePour.rebuildAllCopperRegions) blocks the renderer thread on 3.x browser editions and was skipped; if pours exist, rebuild copper in the EDA UI before running DRC');
+		return false;
+	}
 	if (!has(eda, 'pcb_PrimitivePour', 'rebuildAllCopperRegions')) {
 		warnings.push('this version lacks the copper-rebuild API — rebuild copper in EDA before running DRC, otherwise DRC floods with false violations');
 		return false;
@@ -253,6 +267,136 @@ async function primitiveOwners(eda: any): Promise<Array<{ id: string; path: stri
 	return owners;
 }
 
+/**
+ * 3.x 版自动布线走 `pcb_Document.autoRouting`（v3.2.150+）：
+ * 作业模型 `startAutoRouting` 从 v4.1.79 才有，3.2.217 浏览器版调用它会挂死并拖断桥接（r11 实测）。
+ * 3.2.217 实测（r12）：autoRouting 触发后布线在后台完成；有实际布线时调用本身快速返回
+ * "RPC Call autoRouting Timed Out"（约 0.5s 后 20 条导线已落盘），所以用导线 / 过孔数量连续稳定作为完成信号。
+ */
+async function clearRoutingLegacy(eda: any, warnings: string[]): Promise<number> {
+	let removed = 0;
+	for (const path of ['pcb_PrimitiveLine', 'pcb_PrimitiveVia']) {
+		if (!has(eda, path, 'getAllPrimitiveId') || !has(eda, path, 'delete')) {
+			warnings.push(`clearFirst: this version lacks ${path}.getAllPrimitiveId / delete; existing routing was kept`);
+			continue;
+		}
+		let ids: string[] = [];
+		try {
+			const raw = await (eda as any)[path].getAllPrimitiveId();
+			ids = (Array.isArray(raw) ? raw : (raw ? [raw] : [])).map((id: any) => String(id));
+		}
+		catch (error) {
+			warnings.push(`clearFirst: failed to list ${path} primitives: ${String((error as any)?.message || error)}`);
+			continue;
+		}
+		for (const id of ids) {
+			try {
+				await (eda as any)[path].delete(id);
+				removed += 1;
+			}
+			catch (error) {
+				warnings.push(`clearFirst: failed to delete ${path} primitive ${id}: ${String((error as any)?.message || error)}`);
+			}
+		}
+	}
+	return removed;
+}
+
+async function startAutoRouteLegacy(eda: any, host: ToolCtx['host'], args: Record<string, any>, warnings: string[]): Promise<Record<string, any>> {
+	const started = Date.now();
+	if (!has(eda, 'pcb_Document', 'autoRouting')) {
+		throw new ToolError('UNSUPPORTED_IN_VERSION', 'this EDA version lacks pcb_Document.autoRouting (v3.2.150+); upgrade the editor to use automatic routing');
+	}
+	if (booleanArg(args, 'clearFirst', false)) {
+		// 3.2.217 实测 pcb_Document.clearRouting 阻塞超过 58s，改用逐条删除导线 / 过孔
+		const removed = await clearRoutingLegacy(eda, warnings);
+		warnings.push(`clearFirst: removed ${removed} existing track / via primitive(s) directly (pcb_Document.clearRouting hangs on 3.x browser editions and was not called)`);
+	}
+	const timeoutMs = optionalArg(args, 'timeoutMs', 540000);
+	let optimization = Number(optionalArg(args, 'optimization', 1));
+	if (!Number.isFinite(optimization)) {
+		optimization = 1;
+	}
+	if (optimization === 2) {
+		warnings.push('optimization 2 (ULTRA_FAST) is only available through the job model (EDA 4.1+); using optimization 1 on this version');
+		optimization = 1;
+	}
+	if (args.engineConfig && typeof args.engineConfig === 'object') {
+		warnings.push('engineConfig only applies to ULTRA_FAST (EDA 4.1+ job model) and was ignored on this version');
+	}
+	const props: Record<string, any> = { optimization };
+	const existingPrimitiveMode = optionalArg(args, 'existingPrimitiveMode', undefined as any);
+	if (existingPrimitiveMode !== undefined) {
+		props.existingPrimitiveMode = existingPrimitiveMode;
+	}
+	const beforeTracks = await countPrimitiveIds(eda, 'pcb_PrimitiveLine');
+	const beforeVias = await countPrimitiveIds(eda, 'pcb_PrimitiveVia');
+	let syncResult: any = null;
+	let background = false;
+	try {
+		syncResult = await eda.pcb_Document.autoRouting(props);
+	}
+	catch (error) {
+		const message = String((error as any)?.message ?? error ?? '');
+		if (/RPC Call autoRouting Timed Out/i.test(message)) {
+			background = true;
+			warnings.push('pcb_Document.autoRouting returned "RPC Call autoRouting Timed Out" on this version while the router keeps running in the background; polling the track / via count until it settles');
+		}
+		else {
+			throw error;
+		}
+	}
+	if (background) {
+		// 连续 3s 导线 / 过孔数量不变视为布线结束；超过 timeoutMs 仍未稳定按超时处理
+		const settleMs = 3000;
+		const intervalMs = 500;
+		let lastTracks = await countPrimitiveIds(eda, 'pcb_PrimitiveLine');
+		let lastVias = await countPrimitiveIds(eda, 'pcb_PrimitiveVia');
+		let stableSince = Date.now();
+		for (;;) {
+			await sleep(host, intervalMs);
+			const tracks = await countPrimitiveIds(eda, 'pcb_PrimitiveLine');
+			const vias = await countPrimitiveIds(eda, 'pcb_PrimitiveVia');
+			const changed = (tracks !== null && lastTracks !== null && tracks !== lastTracks) || (vias !== null && lastVias !== null && vias !== lastVias);
+			if (changed) {
+				lastTracks = tracks ?? lastTracks;
+				lastVias = vias ?? lastVias;
+				stableSince = Date.now();
+			}
+			if (Date.now() - stableSince >= settleMs) {
+				break;
+			}
+			if (Date.now() - started >= timeoutMs) {
+				throw new ToolError('TOOL_TIMEOUT', `auto-routing did not settle within ${timeoutMs}ms on this version; the router may still be running — check eda_pcb get_snapshot before retrying`);
+			}
+		}
+	}
+	const afterTracks = await countPrimitiveIds(eda, 'pcb_PrimitiveLine');
+	const afterVias = await countPrimitiveIds(eda, 'pcb_PrimitiveVia');
+	const trackCount = beforeTracks !== null && afterTracks !== null ? Math.max(0, afterTracks - beforeTracks) : null;
+	const viaCount = beforeVias !== null && afterVias !== null ? Math.max(0, afterVias - beforeVias) : null;
+	if (trackCount === 0) {
+		warnings.push(`AUTO_ROUTE_NO_TRACKS: auto-routing created no tracks (engine optimization ${optimization}) — check the board outline, placement and netlist, then verify with eda_check run_drc`);
+	}
+	const failedNets = Array.isArray(syncResult?.failedNets) ? syncResult.failedNets : null;
+	return ok('start_auto_route', {
+		completed: true,
+		jobId: null,
+		phase: 'completed',
+		engineUsed: optimization,
+		attempts: 1,
+		trackCount,
+		viaCount,
+		unroutedCount: failedNets ? failedNets.length : null,
+		durationMs: Date.now() - started,
+		totalNetsCount: syncResult?.totalNetsCount ?? null,
+		successNetsCount: syncResult?.successNetsCount ?? null,
+		failedNets,
+		log: null,
+		note: 'EDA 3.x auto-routing uses pcb_Document.autoRouting (the job-model startAutoRouting from v4.1.79 hangs on 3.x browser editions); counts are taken from the primitive id lists after they settle',
+	}, warnings);
+}
+
 export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 	const { eda, args, host } = ctx;
 	const action = String(args.action || '');
@@ -307,10 +451,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			const existingIds = existing.map(item => item.id);
 			if (existingIds.length > 0 && !replaceExisting) {
 				throw new ToolError('OUTLINE_EXISTS', 'a board outline already exists (polyline or independent line on layer 11); pass replaceExisting: true to delete it and recreate');
-			}
-			if (existingIds.length > 0 && replaceExisting && legacyBrowserUnstable(eda)) {
-				// 3.2.217 浏览器版实测：pcb_PrimitivePolyline.delete 挂起约 10 分钟，随后 consumer 消失；删除在浏览器版无法中止
-				throw new ToolError('UNSUPPORTED_IN_BROWSER', 'replacing an existing board outline is disabled on EDA 3.x browser editions: deleting the old layer-11 primitives blocks the renderer thread (verified on 3.2.217, ~10 min hang) and cannot be aborted. Delete the old outline in the EDA UI (or use the desktop client), then call set_outline again with replaceExisting: false');
 			}
 			const polygon = await callMethod(eda, 'pcb_MathPolygon', 'createPolygon', [source]);
 			let partial = false;
@@ -438,13 +578,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				const layer = finiteNumber(requireArg(args, 'layer', action), 'layer');
 				const fillMethod = optionalArg(args, 'fillMethod', 'solid');
 				const created = await callMethod(eda, 'pcb_PrimitivePour', 'create', [net, layer, polygon, fillMethod, optionalArg(args, 'preserveSilos', false), optionalArg(args, 'pourName', ''), optionalArg(args, 'priority', 0), optionalArg(args, 'lineWidth', 10)]);
-				if (has(eda, 'pcb_PrimitivePour', 'rebuildAllCopperRegions')) {
-					await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-				}
-				else {
-					warnings.push('this version lacks the copper-rebuild API — rebuild copper in EDA before running DRC, otherwise DRC floods with false violations');
-				}
-				return ok(action, { created: true, net, layer, fillMethod, primitiveId: created?.primitiveId ?? created ?? null }, warnings);
+				const copperRebuilt = await rebuildCopper(eda, warnings);
+				return ok(action, { created: true, net, layer, fillMethod, primitiveId: created?.primitiveId ?? created ?? null, copperRebuilt }, warnings);
 			}
 			const layer = finiteNumber(requireArg(args, 'layer', action), 'layer');
 			const fillMode = optionalArg(args, 'fillMode', 'solid');
@@ -565,6 +700,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			}
 			const group = await withCommandGroup(eda, apply).catch(async (error) => {
+				if (legacyBrowserUnstable(eda)) {
+					throw error;
+				}
 				// commandGroup 提交失败时尝试回退顺序执行（v3.2 / 提交接口差异）
 				warnings.push(`commandGroup failed, falling back to sequential execution:${String((error as any)?.message || error)}`);
 				results.length = 0;
@@ -606,6 +744,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			};
 			const group = await withCommandGroup(eda, apply).catch(async (error) => {
+				if (legacyBrowserUnstable(eda)) {
+					throw error;
+				}
 				warnings.push(`commandGroup failed, falling back to sequential execution:${String((error as any)?.message || error)}`);
 				created.length = 0;
 				await apply();
@@ -615,6 +756,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		}
 		case 'start_auto_route': {
 			await requirePcb(ctx);
+			if (isLegacyEditor(eda)) {
+				// 3.x：走 autoRouting 同步/后台模型；4.1+ 才用 startAutoRouting 作业模型
+				const legacyWarnings: string[] = [];
+				return await startAutoRouteLegacy(eda, host, args, legacyWarnings);
+			}
 			const routeStarted = Date.now();
 			if (!has(eda, 'pcb_Document', 'startAutoRouting') || !has(eda, 'pcb_Document', 'getAutoJobStatus')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'pcb_Document.startAutoRouting / getAutoJobStatus not found via runtime probe (⚠️ in the version table — verify on the real client); on v3.2 route manually or upgrade');
@@ -649,8 +795,13 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					intervalMs: 1500,
 					fn: async () => {
 						const state = await eda.pcb_Document.getAutoJobStatus(jobId);
-						const phase = String(state?.state ?? state?.status ?? state?.phase ?? '');
-						if (['completed', 'failed', 'cancelled'].includes(phase)) {
+						// 作业不存在时 getAutoJobStatus 返回 undefined（不要一直轮询到超时）
+						if (!state) {
+							return { done: true, value: { state: 'missing' } };
+						}
+						const phase = String(state?.state ?? state?.status ?? state?.phase ?? '').toLowerCase();
+						// ISYS_JobStatus.state 枚举：queued / running / completed / canceled / failed
+						if (['completed', 'failed', 'canceled', 'cancelled'].includes(phase)) {
 							return { done: true, value: state };
 						}
 						return { done: false };
@@ -665,7 +816,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					catch { /* ignore */ }
 					throw error;
 				});
-				const phase = String(status?.state ?? status?.status ?? status?.phase ?? 'unknown');
+				const phase = String(status?.state ?? status?.status ?? status?.phase ?? 'unknown').toLowerCase();
 				let log: string | null = null;
 				try {
 					if (has(eda, 'pcb_Document', 'getAutoJobLog')) {
@@ -798,6 +949,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			};
 			const group = await withCommandGroup(eda, apply).catch(async (error) => {
+				if (legacyBrowserUnstable(eda)) {
+					throw error;
+				}
 				warnings.push(`commandGroup failed, falling back to sequential execution: ${String((error as any)?.message || error)}`);
 				moved.length = 0;
 				await apply();
@@ -855,6 +1009,9 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			};
 			const group = await withCommandGroup(eda, apply).catch(async (error) => {
+				if (legacyBrowserUnstable(eda)) {
+					throw error;
+				}
 				warnings.push(`commandGroup failed, falling back to sequential execution:${String((error as any)?.message || error)}`);
 				deleted.length = 0;
 				notFound.length = 0;
@@ -899,21 +1056,68 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 					warnings.push(`Board check / creation failed (importing anyway): ${String((error as any)?.message || error)}`);
 				}
 			}
+			const legacyBrowser = legacyBrowserUnstable(eda);
+			const before = await resolveComponents(eda);
+			const beforeKey = before.map(pickDesignator).filter(Boolean).sort().join(',');
+			const designatorKey = (list: any[]) => list.map(pickDesignator).filter(Boolean).sort().join(',');
 			const force = optionalArg(args, 'force', true);
-			const imported = await callMethod(eda, 'pcb_Document', 'importChanges', [schematicUuid, force]);
-			if (!force) {
-				return ok(action, { applied: false, pendingConfirmation: true, raw: imported, note: 'the import confirmation dialog appeared; do not treat it as applied — have the user confirm in EDA, or use force: true' }, warnings);
+			let legacyComponents: any[] | null = null;
+			let imported: any;
+			if (legacyBrowser) {
+				// 3.2 浏览器版：忽略 force，必弹导入确认对话框，必须用户点确认才真正导入；接口调用本身可能一直等到用户确认
+				// （r13 实测 sch_Document.importChanges 因此挂起 >120s）。这里限时等待：超时按「等待用户确认」返回，不挂死任务
+				let dialogPending = false;
+				try {
+					imported = await withTimeout(host, callMethod(eda, 'pcb_Document', 'importChanges', [schematicUuid, force]), 5000, 'pcb_Document.importChanges');
+				}
+				catch (error) {
+					if (error instanceof ToolError && error.code === 'TOOL_TIMEOUT') {
+						dialogPending = true;
+						imported = null;
+					}
+					else {
+						throw error;
+					}
+				}
+				let components = await resolveComponents(eda);
+				if (dialogPending || components.length === 0 || designatorKey(components) === beforeKey) {
+					// 给一个极短窗口（可能刚好已点确认），随后立即返回待确认状态，不再长时间轮询
+					await sleep(host, 400);
+					components = await resolveComponents(eda);
+					if (dialogPending || components.length === 0 || designatorKey(components) === beforeKey) {
+						return ok(action, {
+							applied: false,
+							pendingConfirmation: true,
+							raw: imported,
+							componentCount: components.length,
+							designators: components.map(pickDesignator).filter(Boolean).slice(0, 200),
+							note: 'EDA 3.x browser editions ignore force and always show an import confirmation dialog: the user must click confirm in EDA before anything is imported. Nothing is applied yet — do not re-run import_changes while the dialog is open (it pops another dialog); after the user confirms, verify with eda_pcb get_snapshot.',
+						}, [...warnings, dialogPending
+							? 'pcb_Document.importChanges did not return within 5000ms on this version — it is waiting for the user to click the import confirmation dialog. Ask the user to confirm in EDA, then verify with eda_pcb get_snapshot; do not re-run import_changes while the dialog is open'
+							: 'EDA 3.x browser editions ignore the force flag and always show an import confirmation dialog; ask the user to click confirm in EDA, then verify with eda_pcb get_snapshot — do not re-run import_changes while the dialog is open (it pops another dialog)']);
+					}
+				}
+				legacyComponents = components;
+			}
+			else {
+				imported = await callMethod(eda, 'pcb_Document', 'importChanges', [schematicUuid, force]);
+				if (!force) {
+					return ok(action, { applied: false, pendingConfirmation: true, raw: imported, note: 'the import confirmation dialog appeared; do not treat it as applied — have the user confirm in EDA, then verify with eda_pcb get_snapshot (or re-run import_changes with force: true)' }, warnings);
+				}
 			}
 			// 回读核对：位号集合 + 网表；importChanges 之后画布可能异步刷新，先轮询再判定
-			let components = await resolveComponents(eda);
-			for (let attempt = 0; attempt < 8 && components.length === 0; attempt++) {
-				await sleep(host, 300);
+			const maxPolls = legacyBrowser ? 0 : 8;
+			const interval = 300;
+			let components = legacyComponents ?? await resolveComponents(eda);
+			const unchanged = () => components.length === 0 || designatorKey(components) === beforeKey;
+			for (let attempt = 0; attempt < maxPolls && unchanged(); attempt++) {
+				await sleep(host, interval);
 				components = await resolveComponents(eda);
 			}
 			if (components.length === 0) {
-				// 伪成功防护：importChanges 返回 true 但 PCB 仍为空（3.2 浏览器版实测：画布写入不进 Source，
-				// 导入器看到空原理图）。不能报 applied:true，否则 Agent 会以为已同步继续布局。
-				throw new ToolError('IMPORT_EMPTY', `pcb_Document.importChanges reported ${String(imported)} but the PCB still has no components after readback. On EDA 3.x browser editions the schematic content created through canvas APIs (sch_PrimitiveComponent.create / sch_PrimitiveWire.create) lives only on the canvas and the importer, which reads project Source data, sees an empty schematic. Verify the schematic with eda_schematic get_snapshot (count the components on every page); if it is not empty, the import cannot see it in this environment — use the desktop client to transfer the design. Nothing was changed on the PCB, so a retry is safe once the cause is fixed`);
+				// 伪成功防护：importChanges 返回 true 但 PCB 仍为空（画布写入不进 Source，导入器看到空原理图）。
+				// 不能报 applied:true，否则 Agent 会以为已同步继续布局。
+				throw new ToolError('IMPORT_EMPTY', `pcb_Document.importChanges reported ${String(imported)} but the PCB still has no components after readback. The importer reads project Source data: schematic content that exists only on the canvas (not saved / not in Source) is invisible to it. Verify the schematic with eda_schematic get_snapshot (count the components on every page) and save the schematic; if it is not empty, the import cannot see it in this environment — use the desktop client to transfer the design. Nothing was changed on the PCB, so a retry is safe once the cause is fixed`);
 			}
 			const designators = components.map(pickDesignator).filter(Boolean);
 			const duplicateDesignators = [...new Set(designators.filter((designator, index) => designators.indexOf(designator) !== index))];
@@ -938,6 +1142,7 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		}
 		case 'commit_command_group': {
 			await requirePcb(ctx);
+			rejectPcbWrite(eda, 'pcb_Document.commitCommandGroup');
 			const groupId = String(requireArg(args, 'groupId', action));
 			if (!has(eda, 'pcb_Document', 'commitCommandGroup')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', 'this version lacks pcb_Document.commitCommandGroup (v4.1.93+)');
