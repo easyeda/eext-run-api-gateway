@@ -199,6 +199,7 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
 4. `add_wires` 连接：U1.VIN–C1、U1.VOUT–C2、U1.GND–C1/C2.GND、R1–LED1 等；水平/垂直走线，端点落在引脚上。
    优先走 Source 通道（`projectId` / `schematicName` / `pageName` 自动从活动图页反查）；返回 `via:"source"` 表示走 Source。
    **3.x 浏览器版**跳过 Source、走 `sch_PrimitiveWire.create`（`via:"canvas"` + warning）属正常；挂起或掉线记 FAIL。
+   3.x 浏览器版单次 `add_wires` 最多 4 段（超出在写入前返回 `INVALID_PARAM` 并提示分批，属工具保护，记预期拦截）；超过 4 段请分批调用（每批 ≤4），每批后可用 `get_snapshot` 复核。
    同网络导线会并入已有 primitive，工具的图元计数回读可能不变：此时应带 warning、`verified:false`，**不得**报 `WIRE_FAILED`；
    用 `get_netlist` 复核是否真的连上（r4 曾把已写入的线误报为 `WIRE_FAILED`）。
    Source 不做吸附：返回 `net: null` + warning 表示这条线没连上网络，必须按 `get_snapshot` 的引脚坐标精确重画。
@@ -207,7 +208,7 @@ add_net_label / add_net_flag / set_page_size / set_designator / delete_primitive
    工具已直接返回 `UNSUPPORTED_IN_BROWSER`（记平台 SKIP），网络命名改用 `add_net_flag` 或桌面客户端。
    标签不吸附：只有落在导线 / 引脚端点上才并网，返回的 warning 会提示这一点；连续快速创建可能滞后，
    用 `get_netlist` 复核，缺网络就稍等后重画该标签（不要重复建整批标签）。
-6. `set_designator` 确认/设置位号（U1、C1、C2、R1、LED1）。
+6. `set_designator` 确认/设置位号（U1、C1、C2、R1、LED1）；移动位号文字后回读坐标应与请求一致（3.x 浏览器版 modify 的 y 符号与回读相反，工具会自动按回读取反重写并带 warning；4.1 桌面版实测不反转）。
 7. 故意画一条多余的线再 `delete_primitives` 删掉（验证删除）。
 8. `get_snapshot` 复核器件与引脚。
 

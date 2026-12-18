@@ -130,6 +130,23 @@ function pickId(item: any): string {
 	return String(item?.primitiveId ?? item?.id ?? item?.uuid ?? '');
 }
 
+/** 读取属性图元回读坐标（3.x 与 4.x 都提供 getState_X / getState_Y / getState_Rotation） */
+function readAttrNumber(attr: any, key: 'x' | 'y' | 'rotation'): number {
+	try {
+		const cap = key.charAt(0).toUpperCase() + key.slice(1);
+		const getter = attr?.[`getState_${cap}`];
+		const raw = typeof getter === 'function' ? getter.call(attr) : attr?.[key];
+		if (raw === undefined || raw === null || raw === '') {
+			return Number.NaN;
+		}
+		const value = Number(raw);
+		return Number.isFinite(value) ? value : Number.NaN;
+	}
+	catch {
+		return Number.NaN;
+	}
+}
+
 async function resolveByDesignators(eda: any, designators: string[]): Promise<string[]> {
 	const all = await components(eda);
 	const ids: string[] = [];
@@ -244,6 +261,12 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			// Source 通道（v4.1.83+）写工程源数据，不依赖画布；浏览器版画布 create 只返回伪对象。
 			// 3.x 浏览器版的 Source 写通道会阻塞渲染线程（3.2.217 实测），必须在调用前绕开，不能靠超时护栏
 			const unstable = legacyBrowserUnstable(eda);
+			// 3.2.217 浏览器版实测：画布通道单次写入 17 段会阻塞渲染器并导致扩展掉线约 50s（结果未知且部分落盘），
+			// 6 段稳定、2 段/批多次调用稳定；限制单次 4 段，超出在写入前拒绝，避免掉线
+			const legacyBatchLimit = 4;
+			if (unstable && wires.length > legacyBatchLimit) {
+				throw new ToolError('INVALID_PARAM', `add_wires on EDA 3.x browser editions writes through the canvas renderer (sch_PrimitiveWire.create): a single call with more than ${legacyBatchLimit} wires can block the renderer and drop the bridge connection (17 wires disconnected for ~50s on 3.2.217 and left a partial write). Split the wires into batches of at most ${legacyBatchLimit} and call add_wires repeatedly (e.g. 17 wires -> 5 calls); after a drop, read eda_schematic get_snapshot before resuming`);
+			}
 			const useSource = !unstable && has(eda, 'sch_SourcePrimitiveWire', 'add');
 			if (unstable && has(eda, 'sch_SourcePrimitiveWire', 'add')) {
 				warnings.push('the Source wire channel is disabled on EDA 3.x browser editions (it blocks the renderer thread and drops the bridge); falling back to sch_PrimitiveWire.create');
@@ -439,10 +462,40 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				results.push({ id: plan.id, to: plan.to, verify: verify ?? null });
 			}
 			const moved: any[] = [];
+			const moveWarnings: string[] = [];
 			for (const move of moves) {
 				const attrId = await findDesignatorAttribute(eda, 'sch_PrimitiveAttribute', move.id);
-				await callMethod(eda, 'sch_PrimitiveAttribute', 'modify', [attrId, move.patch]);
-				moved.push({ componentId: move.id, attrId: String(attrId), applied: move.patch });
+				const applied: Record<string, any> = { ...move.patch };
+				await callMethod(eda, 'sch_PrimitiveAttribute', 'modify', [attrId, applied]);
+				const readBack = async (): Promise<{ x: number; y: number; rotation: number } | null> => {
+					try {
+						const attr = await eda.sch_PrimitiveAttribute.get(attrId);
+						return { x: readAttrNumber(attr, 'x'), y: readAttrNumber(attr, 'y'), rotation: readAttrNumber(attr, 'rotation') };
+					}
+					catch {
+						return null;
+					}
+				};
+				let actual = await readBack();
+				let signFlipped = false;
+				// 3.2.217 浏览器版实测：modify 的 y 入参与 get 回读的 y 符号相反（4.1.128 桌面版一致）；
+				// 按回读自动纠正一次，保证两个版本的文字都落在请求坐标
+				if (actual && applied.y !== undefined && Number.isFinite(actual.y) && Math.abs(actual.y - applied.y) > 1e-6 && Math.abs(actual.y + applied.y) <= 1e-6) {
+					applied.y = -applied.y;
+					await callMethod(eda, 'sch_PrimitiveAttribute', 'modify', [attrId, applied]);
+					actual = await readBack();
+					signFlipped = true;
+				}
+				const coordOk = (want: any, got: number) => want === undefined || (Number.isFinite(got) && Math.abs(got - want) <= 1e-6);
+				// 校验目标是「请求坐标」而不是实际写入的入参（3.x 自动取反后入参与回读符号相反）
+				const verified = !!actual && coordOk(move.patch.x, actual.x) && coordOk(move.patch.y, actual.y);
+				if (signFlipped) {
+					moveWarnings.push(`designator text of ${move.id}: sch_PrimitiveAttribute.modify uses the opposite sign for y on this editor (verified on EDA 3.x browser editions); applied y=${applied.y} so the text lands at the requested y`);
+				}
+				if (actual && !verified) {
+					moveWarnings.push(`designator text of ${move.id}: readback (${actual.x}, ${actual.y}) differs from the requested (${move.patch.x ?? actual.x}, ${move.patch.y ?? actual.y})`);
+				}
+				moved.push({ componentId: move.id, attrId: String(attrId), applied, ...(actual ? { verify: actual } : {}), verified, ...(signFlipped ? { ySignFlipped: true } : {}) });
 			}
 			return ok(action, {
 				updated: results.length,
@@ -451,7 +504,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				moves: moved,
 			}, [
 				...(plans.length > 0 ? ['PCB designators are synced from the schematic: apply eda_pcb import_changes after editing; never edit PCB designators alone'] : []),
-				...(moved.length > 0 ? ['designator text moved / rotated via the Designator attribute (sch_PrimitiveAttribute.modify); read back with get to confirm'] : []),
+				...(moved.length > 0 ? ['designator text moved / rotated via the Designator attribute (sch_PrimitiveAttribute.modify); verify with the returned verify coordinates'] : []),
+				...moveWarnings,
 			]);
 		}
 		case 'place_component': {

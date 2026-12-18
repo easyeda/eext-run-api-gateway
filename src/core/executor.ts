@@ -367,11 +367,50 @@ export class EdaExecutor {
 		}
 	}
 
+	private async isDocumentedClass(className: string): Promise<boolean> {
+		// 没有 API 文档（sys_Help 不可用）时无法区分「不存在」与「仅桌面端」，维持旧的浏览器能力差异归类
+		if (!this.deps.docs.available) {
+			return true;
+		}
+		try {
+			const info = await this.deps.docs.classInfo(className);
+			return !!info && !info.error;
+		}
+		catch {
+			return false;
+		}
+	}
+
+	private async isDocumentedMethod(className: string, property: string, method: string): Promise<boolean> {
+		if (!this.deps.docs.available) {
+			return true;
+		}
+		// 文档名可能是大写前缀（SYS_Environment）；先试传入名，再按运行时属性名推断
+		const candidates = [className];
+		const guessed = property.replace(/^([a-z]+)_/, (_all, prefix: string) => `${prefix.toUpperCase()}_`);
+		if (guessed !== className) {
+			candidates.push(guessed);
+		}
+		for (const name of candidates) {
+			try {
+				const info = await this.deps.docs.methodInfo(name, method);
+				if (info && !info.error) {
+					return true;
+				}
+			}
+			catch { /* 尝试下一个候选名 */ }
+		}
+		return false;
+	}
+
 	private async call(className: string, method: string, args: any[]): Promise<any> {
 		const { docs } = this.deps;
-		const property = await docs.resolveClass(String(className || ''));
+		const classNameText = String(className || '');
+		const isSys = /^sys_/i.test(classNameText);
+		const property = await docs.resolveClass(classNameText);
 		if (!property) {
-			if (!this.isClient() && /^sys_/i.test(String(className || ''))) {
+			// 浏览器版：文档里确实存在的 sys_* 类才是桌面端专属能力；不存在的类仍按 CLASS_NOT_FOUND 返回
+			if (!this.isClient() && isSys && await this.isDocumentedClass(classNameText)) {
 				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `system API ${className} is desktop-only; running in the browser edition (eda.isClient=false).`);
 			}
 			throw new ToolError('CLASS_NOT_FOUND', `class ${className} does not exist on eda (search type names with eda_api({ query }))`);
@@ -379,7 +418,8 @@ export class EdaExecutor {
 		const target = this.eda[property];
 		const fn = target?.[method];
 		if (typeof fn !== 'function') {
-			if (!this.isClient() && /^sys_/i.test(String(className || ''))) {
+			// 同理：文档里存在的方法才是浏览器版缺失的桌面端能力；不存在的方法返回 METHOD_NOT_FOUND
+			if (!this.isClient() && isSys && await this.isDocumentedMethod(classNameText, property, method)) {
 				throw new ToolError('API_UNAVAILABLE_IN_BROWSER', `system API ${className}.${method} is desktop-only; running in the browser edition (eda.isClient=false).`);
 			}
 			throw new ToolError('METHOD_NOT_FOUND', `method ${method} does not exist on ${property} (list methods with eda_api({ className }))`);

@@ -392,10 +392,11 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 			}
 			let uuid: any;
+			const createOnce = async (team?: string) => await withTimeout(ctx.host, eda.dmt_Project.createProject(friendlyName, projectName, team, undefined, description, undefined, fileFormat), 60000, 'dmt_Project.createProject');
 			try {
 				// (friendlyName, projectName?, teamUuid?, folderUuid?, description?, collaborationMode?, fileFormat?)
 				// 3.2 文档：teamUuid 不指定时默认为个人；不存在个人工程的环境下必须指定团队 UUID
-				uuid = await withTimeout(ctx.host, eda.dmt_Project.createProject(friendlyName, projectName, teamUuid, undefined, description, undefined, fileFormat), 60000, 'dmt_Project.createProject');
+				uuid = await createOnce(teamUuid);
 			}
 			catch (error) {
 				if (error instanceof ToolError && error.code === 'TOOL_TIMEOUT') {
@@ -403,17 +404,49 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				}
 				throw new ToolError('PROJECT_CREATE_FAILED', `createProject failed: ${String((error as any)?.message || error)}`);
 			}
-			if (!uuid) {
-				let teamHint = '';
-				if (!teamUuid) {
+			let teamHint = '';
+			let teams: any[] | null = null;
+			const loadTeams = async (): Promise<any[]> => {
+				if (!teams) {
 					try {
-						const teams = await callMethod(eda, 'dmt_Team', 'getAllTeamsInfo');
-						const list = (Array.isArray(teams) ? teams : []).slice(0, 8).map((team: any) => `${team?.name || '(unnamed)'} ${team?.uuid}`).filter(Boolean);
-						if (list.length > 0) {
-							teamHint = ` This deployment may have no personal project space (private deployments often only expose team libraries); pass teamUuid to create the project inside a team — available teams: ${list.join('; ')}`;
+						const list = await callMethod(eda, 'dmt_Team', 'getAllTeamsInfo');
+						teams = Array.isArray(list) ? list : [];
+					}
+					catch {
+						teams = [];
+					}
+				}
+				return teams;
+			};
+			if (!uuid && teamUuid) {
+				// 3.2.217 浏览器版实测：显式传个人团队 uuid 时 createProject 返回空，省略 teamUuid 反而成功；
+				// 仅当请求的团队确为个人团队（identity === 0 / Personal）时自动重试一次，其它团队不擅自换团队
+				const list = await loadTeams();
+				const requested = list.find((team: any) => String(team?.uuid ?? '') === teamUuid);
+				const isPersonal = !!requested && (Number(requested.identity) === 0 || /^personal$/i.test(String(requested.name || '')));
+				if (isPersonal) {
+					try {
+						const retry = await withTimeout(ctx.host, eda.dmt_Project.createProject(friendlyName, projectName, undefined, undefined, description, undefined, fileFormat), 45000, 'dmt_Project.createProject');
+						if (retry) {
+							uuid = retry;
+							warnings.push(`createProject with the personal teamUuid ${teamUuid} returned no uuid on this editor; retried without teamUuid and the project was created in the default personal team`);
 						}
 					}
-					catch { /* 团队列表不可用时只保留通用提示 */ }
+					catch (error) {
+						if (error instanceof ToolError && error.code === 'TOOL_TIMEOUT') {
+							throw new ToolError('PROJECT_CREATE_TIMEOUT', `createProject did not return within 45s on the retry without teamUuid (check list_projects / get_status before retrying, do not blindly create it again)`);
+						}
+						/* 重试失败时走下面的统一提示 */
+					}
+				}
+			}
+			if (!uuid) {
+				const list = await loadTeams();
+				const teamList = list.slice(0, 8).map((team: any) => `${team?.name || '(unnamed)'} ${team?.uuid}`).filter(Boolean);
+				if (teamList.length > 0) {
+					teamHint = teamUuid
+						? ` createProject with teamUuid ${teamUuid} returned no uuid on this editor; pass another teamUuid from the available teams, or omit teamUuid to use the default personal team: ${teamList.join('; ')}`
+						: ` This deployment may have no personal project space (private deployments often only expose team libraries); pass teamUuid to create the project inside a team — available teams: ${teamList.join('; ')}`;
 				}
 				throw new ToolError('PROJECT_CREATE_FAILED', `createProject returned no uuid for "${friendlyName}" (name may already exist, or the client is offline / read-only).${teamHint}`);
 			}
