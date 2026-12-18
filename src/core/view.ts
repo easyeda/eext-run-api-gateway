@@ -250,8 +250,19 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			if (region.some(value => !Number.isFinite(value))) {
 				throw new ToolError('INVALID_PARAM', 'zoom_to_region requires finite x1 / y1 / x2 / y2');
 			}
-			const result = tabId ? await eda.dmt_EditorControl.zoomToRegion(tabId, ...region as [number, number, number, number]) : await eda.dmt_EditorControl.zoomToRegion(...region as [number, number, number, number]);
-			return ok(action, { zoomed: true, region, raw: result ?? null, tabId });
+			// dmt_EditorControl.zoomToRegion(left, right, top, bottom, tabId?)：tabId 在最后；
+			// 3.2.217 与 4.1.128 的 API 文档与运行时函数实现一致（extensionApi.DMT_EditorControl.zoomToRegion {left,right,top,bottom,tabId}）。
+			// 归一化坐标顺序：PCB 画布 Y 轴向上，top 必须取较大 Y、bottom 取较小 Y（3.2.217 实测 top<bottom 时调用返回 true 但不生效）；
+			// 原理图两种 Y 顺序都生效，统一按 left<right / top>bottom 传入
+			const [x1, y1, x2, y2] = region as [number, number, number, number];
+			const left = Math.min(x1, x2);
+			const right = Math.max(x1, x2);
+			const top = Math.max(y1, y2);
+			const bottom = Math.min(y1, y2);
+			const result = tabId
+				? await eda.dmt_EditorControl.zoomToRegion(left, right, top, bottom, tabId)
+				: await eda.dmt_EditorControl.zoomToRegion(left, right, top, bottom);
+			return ok(action, { zoomed: true, region, applied: { left, right, top, bottom }, raw: result ?? null, tabId });
 		}
 		default:
 			throw new ToolError('UNKNOWN_ACTION', `eda_view does not support action ${action} (take_screenshot / take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_selected)`);

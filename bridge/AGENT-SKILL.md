@@ -322,7 +322,7 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 | 网表核对 | `eda_check get_netlist` | `eda_export export_netlist` 只落盘不比对 |
 | EDA 产出文件落盘 | `eda_export` | 不要 `eda_script` 手工转 base64（预设已内置） |
 | 系统库改属性 / 绑定 | 桌面客户端：先 `copy_entry` 到工程库，再 `modify_entry` / `bind_*`；浏览器版：`create_device / create_footprint / create_symbol`（几何创建在桌面客户端，3.x 浏览器版 `get_source` / `update_source` 均直接拒绝） | 不要直接 modify 系统库 |
-| 标准封装几何 | `create_footprint` + `wizard` 参数（3.x 浏览器版直接 `UNSUPPORTED_IN_BROWSER`，到桌面客户端做） | 不要手拼焊盘坐标数组 |
+| 标准封装几何 | `create_footprint` + `wizard` 参数（3.x 浏览器版直接 `UNSUPPORTED_IN_BROWSER`，到桌面客户端做）；3.2 不支持直接创建到工程库（传 `project` / 工程 uuid 调用前返回 `UNSUPPORTED_IN_VERSION`，改用个人库 / 团队库 uuid） | 不要手拼焊盘坐标数组 |
 | 结果未知 / 超时 | `eda_task` | 不要盲目重试写操作 |
 | 下单 | `eda_order` | 不要用 `eda_call` 调 place*Order |
 

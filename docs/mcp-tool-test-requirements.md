@@ -159,6 +159,7 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
    改了内容但回读仍是旧值必须返回 `UPDATE_FAILED`，返回 `ok` 即记 FAIL）。
    3.x 浏览器版 `get_source` 报 `SOURCE_READ_FAILED`、`update_source` 直接报 `UNSUPPORTED_IN_BROWSER`（r13 实测 `updateDocumentSource` 对非法源码也返回 true 且无法回读校验），均为预期的平台限制（SKIP）；出现挂起 / 掉线记 FAIL。
 5. 若需要自建器件：`create_symbol` / `create_footprint` / `create_device`，再用 `bind_footprint` 绑定；
+   **3.x** 传工程库 `project` / 工程 uuid 的 `create_*` 直接返回 `UNSUPPORTED_IN_VERSION`（3.2 不支持直接创建工程库，改用个人库 / 团队库 uuid 或桌面客户端）；
    **3.x 浏览器版**带 `wizard` 的 `create_footprint` / `create_symbol` 直接返回 `UNSUPPORTED_IN_BROWSER`（r8 实测向导返回 false 仅建骨架，封装耗时 71s、符号约 2min），记录为平台限制（SKIP）；
    只能创建空骨架，几何在桌面客户端生成（r9 实测工程库 `"project"` 上 `lib_Footprint.create` / `lib_Symbol.create` 返回空，骨架建到个人库）；`get_source` / `update_source` 在 3.x 浏览器版均直接拒绝（见上）。
    用 `wizard` 生成封装后工具会先保存编辑页再关闭（返回 `saved`）；`saved:true` 时紧接着 `get_source`

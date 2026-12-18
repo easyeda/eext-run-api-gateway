@@ -755,6 +755,18 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 		case 'create_symbol': {
 			const kind = action === 'create_device' ? 'device' : action === 'create_footprint' ? 'footprint' : 'symbol';
 			const libraryUuid = String(requireArg(args, 'libraryUuid', action));
+			// 3.x 不支持直接创建到工程库（3.2.217 实测：lib_*.create 传工程 uuid 时条目实际落到团队库或变成无法渲染的条目，
+			// render_entry 返回 RENDER_FAILED）；在调用前拒绝，避免静默落到别的库
+			if (isLegacyEditor(eda)) {
+				const projectToken = has(eda, 'lib_LibrariesList', 'getProjectLibraryUuid') ? await eda.lib_LibrariesList.getProjectLibraryUuid().catch(() => null) : null;
+				const projectUuid = await realProjectUuid(eda);
+				const targetsProject = libraryUuid === 'project'
+					|| (projectToken && String(libraryUuid) === String(projectToken))
+					|| (projectUuid && String(libraryUuid) === String(projectUuid));
+				if (targetsProject) {
+					throw new ToolError('UNSUPPORTED_IN_VERSION', `EDA 3.x does not support creating ${kind} entries directly in the project library (verified on 3.2.217: lib_*.create with the project UUID silently lands in the team library or returns an entry render_entry cannot render). Pass a writable library uuid from eda_library list_libraries (personal library or a team library), or create the entry in the 4.1 desktop client`);
+				}
+			}
 			const resolvedLibraryUuid = await realLibraryUuid(eda, libraryUuid);
 			const name = requireArg(args, 'name', action);
 			const systemUuid = has(eda, 'lib_LibrariesList', 'getSystemLibraryUuid') ? await eda.lib_LibrariesList.getSystemLibraryUuid().catch(() => null) : null;
