@@ -1,92 +1,281 @@
 # Run API Gateway
 
-[简体中文](https://github.com/easyeda/eext-run-api-gateway/blob/main/README.md) · [FAQ 简体中文](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md) · [FAQ English](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.en.md)
+English | [中文描述](https://github.com/easyeda/eext-run-api-gateway/blob/main/README.md)
 
-EasyEDA Pro extension — provides a WebSocket API gateway bridge for AI coding tools (OpenCode, Claude Code, Cursor, Cline, Continue, Windsurf, WorkBuddy, QwenCode, KimiCode, Trae, etc.).
+Connect JLCEDA Pro (EasyEDA Pro) to your own AI tool. Chat in Trae, WorkBuddy, Codex, Claude Code,
+Cursor, or Claude Desktop, and let the AI read and edit the current EDA project.
 
-## Features
+This V2 release is a major break update from V1. Its scripts and skill are not compatible with the old
+version, so reinstall and reconnect by following the guide below.
 
-- 🔌 **Auto-Connect** — On startup, automatically scans port range 49620-49629 to discover and connect to the Bridge Server.
-- 🤝 **Handshake Verification** — Verifies the service identity through a WebSocket handshake (`easyeda-bridge`).
-- 🔄 **Auto-Reconnect** — Heartbeat detection + automatic port re-scan on disconnect, retrying indefinitely with exponential backoff (3s→30s) so a late-starting or restarted Bridge Server recovers on its own.
-- 🤖 **Code Execution** — Receives code requests from AI, executes them inside the EDA environment, and returns results.
+**Differences between V2.x and V1.x**:
 
-## Architecture
+1. V2 is a rewrite that bridges over MCP/HTTP; V1 used WebSocket.
+2. V2 fixes the connection reliability issues in V1.
+3. V2 bundles the skill, so you no longer need to install the "easyeda-api" skill separately.
+4. In V2 the bridge must be started and stopped manually.
+
+> Ordinary users only need the first half. Architecture, manual configuration, and development
+> notes are in the second half.
+
+> **Fastest path**: install the extension -> export and extract the service package into any folder
+> (remember the path) -> open **Settings... -> Agent**, click "Let the agent install
+> itself", and send the prompt (with that extracted folder as the service folder) to your AI. The
+> agent installs the service, creates the skill, starts it, and writes the MCP config.
+
+|Connect|Agent|
+|---|---|
+|![Connection](images/settings-connection-en.jpg)|![Agent](images/settings-agent-en.jpg)|
+
+---
+
+# Part 1 — Ordinary users: three steps
+
+## What it does
+
+- Say things like "move these two resistors apart", "check DRC", or "export BOM" in your AI tool.
+- The AI operates EDA through Run API Gateway; you do not need a chat box inside EDA.
+- The extension stores no model account; your AI tool manages its own login.
+- The extension does not ask for approval. Enable write confirmations in your AI tool.
+
+## What you need
+
+1. JLCEDA Pro (desktop client or browser edition).
+2. This extension: `run-api-gateway_v<version>.eext`.
+3. An MCP-capable AI tool: Trae, WorkBuddy, Codex, Claude Code, Cursor, Claude Desktop, etc.
+
+## Step 1 — Install the extension
+
+1. In EDA open **Advanced -> Extension Manager -> Import** and pick the `.eext` file.
+2. Find "Run API Gateway" and enable **External Interaction**.
+3. The top menu now shows **Run API Gateway -> Open Run API Gateway...** and **Settings...**.
+
+## Step 2 — Export and extract the service package
+
+This is the only manual setup:
+
+1. Click **Run API Gateway -> Settings...** (opening "Open Run API Gateway..." the first time also leads here).
+2. Under **Connection**, click **Export service package** and save `easyeda-gateway.zip`.
+3. Extract it into any folder, for example `D:\tools\easyeda-gateway`, and remember the path.
+   Give that path to the agent next; it reads `AGENT-SETUP.md` there, copies the service into its own
+   default MCP folder, and the original extracted folder can then be deleted.
+
+> No manual service start, no manual bat, and no manual Node setup.
+> The agent completes the rest from this extracted folder.
+
+## Step 3 — Send the prompt to the agent
+
+After extracting, copy the line below (replace the path with the folder from Step 2) and send it to your AI:
+
+```text
+Read "<service folder>/AGENT-SETUP.md" and follow its steps to connect Run API Gateway to yourself.
+```
+
+**Settings -> Agent -> Let the agent install itself** fills in this prompt automatically.
+
+The agent follows `AGENT-SETUP.md`: copies the service, installs the `easyeda-gateway` skill,
+registers the MCP tools, and starts the service. Ask it to call `eda_project get_status`;
+if it returns the current project, you are done.
+
+If the AI cannot edit its own config, it will print the config and steps for you to paste.
+
+### Only when the agent cannot do it automatically
+
+Then let the user step in:
+
+| Case | What to do |
+|---|---|
+| HTTP connection | Double-click `start-gateway.bat` in the extracted folder (macOS / Linux: `sh start-gateway.sh`) and keep the window open |
+| Agent cannot find Node / cannot start | Run the same script; Windows downloads a portable Node automatically, macOS / Linux needs Node.js 20+ |
+| `autoPair: false` | Start the service manually, then enter the pairing code under Settings -> Connection |
+| You need logs | Run the script manually; the window shows the MCP endpoint, token, and errors |
+
+After a manual start, keep the service window open; closing it stops the service.
+In all cases, the EDA extension connects only after the user opens Run API Gateway from the menu.
+
+## Upgrading from the old version (easyeda-api skill)
+
+The old Run API Gateway used the `easyeda-api` skill over a WebSocket bridge (ports 49620-49629);
+this version uses MCP (ports 49800-49809) and the `easyeda-gateway` skill. The two overlap, so having
+both enabled can send the agent down the wrong path. When upgrading:
+
+1. Install the new `.eext` over the old extension.
+2. Let the agent install `easyeda-gateway`. It checks for the old skill and asks whether to remove or
+   disable `easyeda-api`; confirm before changing anything, and do not delete it silently.
+3. If you still use `easyeda-api` for API documentation or extension development, keep it, but stop
+   using its WebSocket bridge and `/execute`; perform all EDA operations through the `eda_*` tools.
+4. Ports 49620-49629 are no longer used; the service id and config folder are now `easyeda-gateway`
+   (Windows `%LOCALAPPDATA%\easyeda-gateway`, macOS / Linux `~/.config/easyeda-gateway`). The new
+   folder starts with a fresh token; the old folder is not migrated automatically.
+5. A future `easyeda-api` update will remove the old Run API Gateway descriptions and scripts and
+   point users to this version.
+
+## FAQ
+
+| Symptom | Fix |
+|---|---|
+| Settings says "local service not found" | Service window closed; external interaction disabled; port outside 49800-49809 |
+| I previously installed easyeda-api / the old extension | Remove or disable the old `easyeda-api` skill so it stops using the 49620-49629 WebSocket bridge |
+| Pairing code always wrong | A code is only needed when `autoPair: false`; it rotates every 10 minutes, use the latest one |
+| AI gets `EDA_NOT_CONNECTED` | The **EDA extension is not connected to the bridge**; the service may be stopped, the panel closed, or the connection dropped. Reopen the bridge from the menu |
+| AI says an API does not exist | Have it call `eda_context` to read the version; semantic-tool failures are handled by `error.code` (`UNSUPPORTED_IN_VERSION` = not available on this version) |
+| Agent cannot connect after moving the installed service folder | Stop and restart the service, then update the `bridge.mjs` path in the agent's MCP config |
+| Does WorkBuddy stdio need the bat first? | No; `--mcp-stdio` starts the background service automatically (`autoPair: true`). HTTP still needs the service running |
+| Saving fails in the browser edition | No `sys_FileSystem`; `eda_export` returns base64 directly — just have the agent write the file |
+| Not sure whether the AI supports MCP | Look for "MCP / MCP Servers / Connectors" in its settings |
+
+---
+
+# Part 2 — Advanced: architecture, manual setup, development
+
+## How it works
 
 ```
-┌──────────────┐  HTTP/WS    ┌─────────────────┐  WebSocket   ┌──────────┐
-│  AI Agent    │ ◄─────────► │  Bridge Server  │ ◄──────────► │ Extension│
-│ (Skill Tool) │ Port Range  │  (Node.js)      │  Port Range  │ (EasyEDA)│
-└──────────────┘ 49620-49629 └─────────────────┘  49620-49629 └──────────┘
+GUI agent (Trae / WorkBuddy / Codex GUI ...)      CLI agent (Codex CLI / Claude Code ...)
+                    │                                      │
+                    │        MCP Streamable HTTP            │  HTTP or stdio relay
+                    └──────────────┬───────────────────────┘
+                                   ▼
+                         bridge.mjs (local background service)
+                     pairing / task queue / MCP / files / logs
+                                   │ long-poll tasks, post results
+                                   ▼
+                    EDA extension entry (runs after the menu opens, executes eda_* calls)
+                                   ▲
+                                   │ read-only status
+                    EDA compact panel (status + info + settings)
 ```
 
-## Companion Skill
+- No bridge-side approval and no permission modes: anyone holding the MCP token can call every EDA API.
+- The connection starts only after you open the status panel or settings from the menu; closing the
+  status panel disconnects it. Closing settings or minimizing does not disconnect.
+- The extension stores no model keys.
 
-This extension must be used together with the **easyeda-api** Skill. That Skill is responsible for starting the Bridge Server, providing EasyEDA API documentation and calling conventions, and orchestrating the full workflow between AI and EDA.
+## Manual connection
 
-## Quick Start
+**HTTP MCP** (Trae, Codex, Cursor, VS Code, ...):
 
-If you are already familiar with the terminal, Node.js, and the EasyEDA extension system, follow the shortest path:
+```text
+URL:    http://127.0.0.1:<port>/mcp
+Header: Authorization: Bearer <token>
+```
 
-1. Install **Node.js 22 LTS** or higher: <https://nodejs.org/en/download>
-2. Install your AI coding tool (pick one):
-  - **OpenCode**: `npm install -g opencode-ai`
-  - **Claude Code / QwenCode / KimiCode / WorkBuddy**: see each tool's official install guide
-  - **Cursor / Windsurf / Trae**: download the installer from the official site
-  - **Cline / Continue**: install from the VS Code extension marketplace
-3. Install **easyeda-api** to your AI tool's global Skill directory:
+**stdio relay** (Claude Desktop, stdio-only clients):
 
-  **Let your AI Agent install it with one sentence** (recommended): copy the version matching your tool:
+```text
+command: node
+args:    ["<service folder>/bridge.mjs", "--mcp-stdio"]
+cwd:     <service folder>
+```
 
-  - **OpenCode**:
-    > Please install the easyeda-api skill from <https://github.com/easyeda/easyeda-api-skill> into OpenCode's global Skill directory.
+The stdio relay first looks for a running local service; if none is found, it starts one in the
+background, so an existing service is never duplicated. If the client cannot find `node`, set
+`command` to the portable executable's absolute path:
+`%LOCALAPPDATA%\easyeda-gateway\node\v26.14.0\node.exe` (created after running the bat once).
+The settings page generates ready-to-copy JSON.
 
-  - **Claude Code**:
-    > Please install the easyeda-api skill from <https://github.com/easyeda/easyeda-api-skill> into Claude Code's global Skill directory.
+## Client check
 
-  - **Cursor / Cline / Continue / Windsurf / WorkBuddy / QwenCode / KimiCode / Trae**:
-    > Please download and install the easyeda-api skill from <https://github.com/easyeda/easyeda-api-skill>.
+| Client supports | Use |
+|---|---|
+| `command` / `args` (stdio) | stdio, most compatible |
+| `url` / `headers` (HTTP) | HTTP |
+| both | prefer HTTP; fall back to stdio |
+| neither | it is not an MCP client |
 
-  **Manual download and unzip**: if you don't have an AI Agent at hand, download the zip and unzip it into the global Skill directory:
-  - Download zip：[easyeda-api-skill.zip](https://github.com/easyeda/easyeda-api-skill/archive/refs/heads/main.zip)
-  - Unzip target: `~/.config/opencode/skills/easyeda-api/` (OpenCode path; for other tools, see your tool's docs for its global skills directory)
-  - For full steps, see [FAQ.en.md § 5.2](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.en.md#52-manual-install-if-the-command-fails)
+## MCP tools
 
-  Advanced users can also use the `npx clawhub@latest install ...` command-line method — see [FAQ.en.md § 5.1](./FAQ.en.md#51-one-line-install-via-clawhub).
-1. Start your AI tool:
-  - **OpenCode / Claude Code / QwenCode / KimiCode**: in the terminal, run `opencode` / `claude` / `qwencode` / `kimi` (or the matching command)
-  - **Cursor / Windsurf / Trae / WorkBuddy**: double-click the desktop icon
-  - **Cline / Continue**: open VS Code
-2. On first use, follow the in-tool prompts to log in or pick a model. In OpenCode you can run `/connect` to choose a free model.
-3. Install the **Run API Gateway** extension in EasyEDA Pro, and make sure both **Allow External Interaction** and **Show in Top Menu** are enabled in the Extension Manager.
-4. Open EasyEDA and confirm the **API Gateway** menu appears at the top.
-5. Return to your AI tool and trigger it with `/easyeda-api skill ...`, for example:
-  - `Use /easyeda-api skill to inspect my current schematic.`
-  - `Use /easyeda-api skill to draw a NE555 minimal circuit.`
+| Tool | Purpose |
+|---|---|
+| `eda_context` | Runtime environment: runtime (desktop/browser), EDA version, capabilities, canvas selection (first call of every task) |
+| `eda_project` | Project domain: `get_status` / `list_projects` / `create_project` (create a project from scratch; after creation it reads the document list and reuses the default Board / schematic / PCB / panel, creating a Board only when none exists) / `open_project` / `open_page` (returns tabId) / `save_document` / `close_document` |
+| `eda_api` | Query the API docs: `query` keyword search; `className` / `methodName` progressive signatures (before fallback calls) |
+| `eda_library` | Library: `list_libraries` / `search_devices` (lcsc supported; results carry supplierId / symbol / footprint) / `batch_search_devices` (several keywords in one call, v4.1.103+) / `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol` (incl. wizard geometry) / `get_source` / `update_source` / `modify_entry` / `render_entry` |
+| `eda_call` | Single low-level call (fallback; confirm the API first) |
+| `eda_script` | Async function body fallback (120s timeout) |
+| `eda_pcb` | PCB: `get_snapshot` (components carry primitiveId, incl. outlineIds) / `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components` (copper rebuilt automatically) / `route_tracks` / `start_auto_route` (default optimization 1; returns track / via / unrouted counts) / `add_vias` / `set_designator` (designator text) / `delete_primitives` / `import_changes` (schematic→PCB) / `commit_command_group` (commit a lingering group) |
+| `eda_schematic` | Schematic: `get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator` (rename + designator text) / `delete_primitives` / `import_changes` (PCB→schematic) |
+| `eda_check` | Verification: `get_netlist` / `run_drc` / `get_unrouted` |
+| `eda_export` | File output: `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` presets + `save_file` for any file-returning API |
+| `eda_task` | Query a task state by taskId (retrieve late results after timeouts / lost responses) |
+| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page` (schematic render as png / svg) / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
+| `eda_order` | Ordering: `order_pcb` / `order_smt` / `order_components` / `order_layout`; URL-only by default, never opens or submits automatically |
 
-If this is your first time with these tools, please read the "From-Scratch Tutorial" section in [FAQ.md](./FAQ.md) for a full step-by-step walkthrough.
+Fallback calls (`eda_call` / `eda_script`) use `className` and must be confirmed with
+`eda_api` first; the semantic tools (`eda_pcb` etc.) already probe versions and degrade for v3.2
+internally — call them directly and handle failures by `error.code`.
 
-## Menu Operations
+The API index usually needs no manual work: when the runtime starts after opening the bridge, it compares
+the current EDA version with the existing index and rebuilds/uploads it in the background when the versions
+differ (including downgrading the EDA client). An index newer than the current EDA is never used.
+"Update API index" in settings is only for a forced refresh.
 
-| Menu Item | Description |
-|-----------|-------------|
-| **Reconnect** | Immediately re-scan ports and connect; also resumes a session stopped via **Stop Connection**. |
-| **Stop Connection** | Disconnect and stop automatic retries until you reconnect manually or re-enable auto-connect. |
-| **Toggle Auto-Connect Status** | Toggle auto-connect, effective immediately: disabling also disconnects; enabling immediately tries to connect. |
-| **About...** | Show the version and connection status (including stopped/retry count). |
+## File output
 
-## Advanced Topics
+Whether to write files and where is decided by the agent based on the user's workspace; prefer the workspace.
 
-For connection failures, prompt examples, component responsibilities, and developer-mode debugging, see:
+- **EDA-produced files go through `eda_export`**: presets `export_bom` / `export_gerber` /
+  `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` (the PCB or schematic
+  interface is picked from the active document); the `save_file` action is the generic fallback for
+  any file-returning API. Desktop: with `path` writes directly (no overwrite; `overwrite: true`
+  deletes first), without `path` opens the save dialog; **the browser edition returns base64
+  directly** and the agent writes the file.
+- BOM / pick-and-place files are UTF-16 LE + TSV (with BOM); parsing them as UTF-8 / comma-separated
+  produces garbage.
+- Agent-generated content (reports, CSV, scripts): write it directly with the agent's own filesystem;
+  no MCP call is needed.
 
-- [FAQ 简体中文](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md) — Detailed environment prep, installation steps, troubleshooting and examples
-- [FAQ English](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.en.md) — Detailed setup, troubleshooting and examples
+When a single tool result exceeds 256 KB, the bridge writes the full JSON to the `blobs/` folder and
+returns a `path` plus a preview; the agent reads that file directly.
 
-You can also read them directly on GitHub:
+## Browser edition
 
-- <https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md>
-- <https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.en.md>
+The browser edition has no desktop system APIs:
 
-## License
+- `eda_context.eda.capabilities.systemApi` is `false`;
+- unavailable calls return `API_UNAVAILABLE_IN_BROWSER`;
+- for files, `eda_export` returns base64 directly (over 256KB goes to a blobs file) and the agent
+  writes it with its own filesystem.
 
-This extension is licensed under the [Apache License 2.0](https://choosealicense.com/licenses/apache-2.0/).
+## Security
+
+- The service listens on `127.0.0.1` only; every endpoint except health and pairing needs a Bearer token.
+- No bridge-side approval: anyone holding the token can call every EDA API, including `sys_*`.
+- Enable write confirmations in your AI client and back up important projects.
+- `eda_export` (including the `save_file` action) can write to any absolute path chosen by the agent;
+  verify the workspace path.
+- Browser cross-origin: public cloud accepts official JLCEDA / EasyEDA domains; local / intranet
+  private deployments are allowed automatically; a public custom-domain private deployment needs the
+  pairing code the first time.
+
+## Development and layout
+
+```shell
+npm install
+npm run build     # package with the formal version from extension.json, no version changes
+npm run build:dev # temporary version <version>-<MMDDHHmm>, written into the package only; local files are not touched
+npm run debug     # dev push, does not bump the version
+npm run lint
+npm run index:generate   # rebuild the bundled API index (needs a running client; --cli for panel-less mode)
+```
+
+| Path | Contents |
+|---|---|
+| `src/index.ts` | Extension entry: background runtime, menu, status/settings windows |
+| `src/core/runtime.ts` | Background runtime: connection, heartbeat, task poll, execution |
+| `src/core/control.ts` | Settings control: pairing, status, MCP config, logs, diagnostics |
+| `src/core/executor.ts` | Task execution, result normalization, semantic-tool routing |
+| `src/core/tool-kit.ts` | Semantic-tool shared layer: result wrapping, runtime probing, validation, polling |
+| `src/core/project.ts` etc | Semantic tools: project / library / pcb / schematic / check / export / view / order |
+| `iframe/src/` | Settings panel source (no framework) |
+| `bridge/bridge.mjs` | Local bridge service (single file, zero dependencies) |
+| `bridge/AGENT-SETUP.md` | Agent self-setup guide |
+| `build/` | Version, assets, packaging |
+
+## Uninstall
+
+1. Remove Run API Gateway in **Advanced -> Extension Manager**.
+2. Delete the extracted service folder.
+3. To remove tokens and logs, delete `%LOCALAPPDATA%\easyeda-gateway`
+   (macOS / Linux: `~/.config/easyeda-gateway`).
+4. Delete `%LOCALAPPDATA%\easyeda-gateway\node` if you no longer need the portable Node.js.

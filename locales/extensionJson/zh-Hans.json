@@ -1,13 +1,6 @@
 {
-	"About...": "关于...",
-	"API Gateway": "API 网关",
-	"Reconnect": "重新连接",
-	"Stop Connection": "停止连接",
-	"Toggle Auto-Connect Status": "切换自动连接状态",
+	"Open Run API Gateway...": "开启桥接...",
 	"Run API Gateway": "Run API Gateway",
-	"为 AI 编程工具提供 WebSocket 网关桥接服务": "为 AI 编程工具提供 WebSocket 网关桥接服务",
-	"API": "API",
-	"Gateway": "网关",
-	"Bridge": "桥接",
-	"AI": "AI"
+	"Bridge JLCEDA Pro (EasyEDA Pro) to local AI agents (Codex, Claude Code, Trae, WorkBuddy, ...) over MCP; the agent operates the current project directly.": "把嘉立创EDA专业版(EasyEDA Pro)通过 MCP 桥接给本机 AI Agent（Codex、Claude Code、Trae、WorkBuddy 等），由 Agent 直接操作当前工程。",
+	"Settings...": "设置..."
 }

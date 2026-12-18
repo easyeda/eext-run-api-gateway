@@ -1,94 +1,263 @@
-> **[English](README_EN.md)** | **中文**
-
 # Run API Gateway
 
-[English](https://github.com/easyeda/eext-run-api-gateway/blob/main/README.en.md) · [FAQ 简体中文](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md) · [FAQ English](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.en.md)
+中文描述 | [English Readme](https://github.com/easyeda/eext-run-api-gateway/blob/main/README.en.md)
 
-嘉立创EDA 专业版扩展 — 为 AI 编程工具（OpenCode、Claude Code、Cursor、Cline、Continue、Windsurf、WorkBuddy、QwenCode、KimiCode、Trae 等）提供 WebSocket API 网关桥接服务。
+让嘉立创EDA专业版（EasyEDA Pro）和你自己的 AI 工具连起来。你在 Trae、WorkBuddy、Codex、Claude Code 等 AI 里说人话，它就能读取和修改当前 EDA 工程。
 
-## 功能
+此版本 V2 是 V1 的重大破坏性更新，运行的脚本和 SKILL 不兼容旧版，请重新按下面的教程安装和桥接。
 
-- 🔌 **自动连接** — 启动时自动扫描端口范围 49620-49629，发现并连接 Bridge Server
-- 🤝 **握手验证** — 通过 WebSocket handshake 验证服务身份 (`easyeda-bridge`)
-- 🔄 **自动重连** — 心跳检测 + 断线自动重新扫描端口；以 3s→30s 指数退避持续重试，Bridge Server 晚启动或中途重启都能自行恢复
-- 🤖 **代码执行** — 接收来自 AI 的代码请求，在 EDA 环境中执行并返回结果
+**V2.x 和 V1.x 版本的区别**：
 
-## 架构
+1. V2 是重写的版本，使用 mcp/http 进行桥接，V1 使用 websocket。
+2. V2 解决了 V1 容易连接不上的问题。
+3. V2 自带 SKILL，无需单独安装 “easyeda-api” SKILL
+4. V2 需要手动启动和手动关闭。
+
+> 普通用户看前半部分即可；原理、手动配置和开发说明在后半部分。
+
+> **最快路径**：装好扩展 → 导出并解压服务包到任意目录（记住路径）→ 在 **设置... → 接入 Agent**
+> 点「让 Agent 自己安装」，把提示词（服务目录就是解压目录）发给 AI。
+> 后续安装服务、创建技能、启动服务和写 MCP 配置都由 Agent 自动完成。
+
+|连接|Agent|
+|---|---|
+|![连接](images/settings-connection-zh.jpg)|![接入 Agent](images/settings-agent-zh.jpg)|
+
+---
+
+# 一、普通用户：3 步用起来
+
+## 它能做什么
+
+- 在你的 AI 工具里说：“把这两个电阻挪开一点”“检查一下 DRC”“导出 BOM”。
+- AI 通过 Run API Gateway 操作 EDA；你不需要在 EDA 里再开一个聊天框。
+- 插件不保存你的模型账号；AI 的登录由 AI 工具自己管理。
+- 插件这边不弹审批。是否允许写操作，请在你使用的 AI 工具里设置。
+
+## 你需要准备
+
+1. 嘉立创EDA专业版（桌面客户端或浏览器版）。
+2. 本扩展 `run-api-gateway_v<版本>.eext`。
+3. 一个支持 MCP 的 AI 工具，例如 Trae、WorkBuddy、Codex、Claude Code、Cursor、Claude Desktop。
+
+## 第 1 步：安装扩展
+
+1. EDA 顶部菜单 **高级 → 扩展管理 → 导入**，选择 `.eext` 文件。
+2. 找到「Run API Gateway」，打开 **外部交互** 开关。
+3. 顶部菜单会出现 **Run API Gateway → 开启桥接...** 和 **设置...**。
+
+## 第 2 步：导出并解压服务包
+
+这是唯一需要手动做的事：
+
+1. 点顶部菜单 **Run API Gateway → 设置...**（首次使用点「开启桥接...」只会打开状态小窗，
+   状态小窗里的设置按钮同样能进入设置页）。
+2. 在「连接」里点 **导出服务包**，保存 `easyeda-gateway.zip`。
+3. 把 zip 解压到任意目录，例如 `D:\tools\easyeda-gateway`，并记住路径。
+   下一步把该路径交给 Agent；Agent 会读取目录里的 `AGENT-SETUP.md`，把服务复制到它自己的默认
+   MCP 目录，之后原解压目录可以删除。
+
+> 不需要手动启动服务、不需要手动运行 bat，也不需要手动准备 Node。
+> Agent 会根据这个解压目录自动完成后面的配置。
+
+## 第 3 步：把提示词发给 Agent
+
+解压完成后，复制下面这句话（把路径换成第 2 步的解压目录），发给你的 AI 即可：
+
+```text
+请阅读 "<服务包目录>/AGENT-SETUP.md"，并按里面的步骤把 Run API Gateway 接入你自己。
+```
+
+设置页 **接入 Agent → 让 Agent 自己安装** 会自动生成并填好这段提示词。
+
+Agent 会按 `AGENT-SETUP.md` 完成：复制服务、安装 `easyeda-gateway` 技能、注册 MCP 工具并启动服务。
+最后让它调用 `eda_project get_status` 验证，能返回当前工程就成功了。
+
+如果 AI 不能改自己的配置，它会给你一段配置和步骤，按它说的粘贴即可。
+
+### 只有 Agent 无法自动完成时
+
+再让用户手动介入：
+
+| 情况 | 怎么做 |
+|---|---|
+| 需要 HTTP 接入 | 双击解压目录里的 `start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`），保持窗口打开 |
+| Agent 找不到 Node / 启动失败 | 运行同一个脚本；Windows 会自动下载便携版 Node，macOS / Linux 需先安装 Node.js 20+ |
+| `autoPair: false` | 手动启动服务后，在设置 → 连接里输入窗口显示的配对码 |
+| 想看日志 | 手动运行脚本，窗口里会显示 MCP 地址、令牌和错误信息 |
+
+手动启动后，服务窗口要保持打开；关掉窗口服务就停。
+无论用哪种接入方式，EDA 扩展都要先点菜单打开 Run API Gateway 面板才会连接。
+
+## 从旧版升级（原来用过 easyeda-api 技能）
+
+旧版 Run API Gateway 通过 `easyeda-api` 技能 + WebSocket 桥接（端口 49620–49629）工作；
+本版本改为 MCP（端口 49800–49809），对应技能是 `easyeda-gateway`。两者用途重叠，
+同时启用时 Agent 可能走错通道。升级时：
+
+1. 用新的 `.eext` 覆盖安装扩展。
+2. 让 Agent 安装 `easyeda-gateway`。它会检查旧技能，并询问是否移除或禁用 `easyeda-api`；
+   确认后再操作，不要直接删。
+3. 如果还要用 `easyeda-api` 查 API 文档或做扩展开发，可以保留，但不要再用它的 WebSocket
+   桥接和 `/execute`；EDA 操作统一走 `eda_*` 工具。
+4. 旧端口 49620–49629 不再使用；服务标识和配置目录也改为 `easyeda-gateway`
+   （Windows `%LOCALAPPDATA%\easyeda-gateway`，macOS / Linux `~/.config/easyeda-gateway`），
+   首次启动会重新生成令牌，旧目录不会自动迁移。
+5. `easyeda-api` 后续更新会移除旧版 Run API Gateway 的描述和脚本，并引导用户使用本版本。
+
+## 常见问题
+
+| 现象 | 怎么办 |
+|---|---|
+| 设置页说「未检测到本地服务」 | 服务窗口没开；扩展没开「外部交互」；或端口不在 49800–49809 |
+| 之前装过 easyeda-api / 旧版扩展 | 移除或禁用旧版 `easyeda-api` 技能，避免它继续走 49620–49629 的 WebSocket 桥接 |
+| 配对码总是错 | 只有 `autoPair: false` 时才需要配对码；配对码 10 分钟换一次，用窗口里最新显示的 |
+| AI 说 `EDA_NOT_CONNECTED` | **EDA 扩展未连接桥接服务**；本地服务没运行、面板被关闭或连接断开，点菜单重新打开桥接 |
+| AI 说接口不存在 | 先让 AI 调 `eda_context` 读版本；语义工具失败按 `error.code` 处理（`UNSUPPORTED_IN_VERSION` = 该版本没有该能力） |
+| 移动 Agent 安装服务的目录后 AI 连不上 | 停止并重新启动服务，把 Agent 的 MCP 配置里的 `bridge.mjs` 路径改成新位置 |
+| WorkBuddy 用 stdio 还要先开 bat 吗 | 不需要；`--mcp-stdio` 会自动拉起后台服务（`autoPair: true`）。HTTP 接入仍需要服务先运行 |
+| 保存文件失败 | 浏览器版没有 `sys_FileSystem`；`eda_export` 会直接返回 base64，让 AI 写盘即可 |
+| 不知道 AI 支不支持 MCP | 在 AI 的设置里找「MCP / MCP Servers / 连接器」 |
+
+---
+
+# 二、专业用户：原理、手动配置与开发
+
+## 它是怎么工作的
 
 ```
-┌──────────────┐  HTTP/WS    ┌─────────────────┐  WebSocket   ┌──────────┐
-│  AI Agent    │ ◄─────────► │  Bridge Server  │ ◄──────────► │ 本扩展    │
-│ (Skill Tool) │ Port Range  │  (Node.js)      │  Port Range  │ (EasyEDA)│
-└──────────────┘ 49620-49629 └─────────────────┘  49620-49629 └──────────┘
+GUI Agent（Trae / WorkBuddy / Codex GUI …）      CLI Agent（Codex CLI / Claude Code …）
+                    │                                      │
+                    │        MCP Streamable HTTP            │  HTTP 或 stdio 转发
+                    └──────────────┬───────────────────────┘
+                                   ▼
+                         bridge.mjs（本机后台服务）
+                    配对 / 任务队列 / MCP / 文件 / 日志
+                                   │ 长轮询取任务、回传结果
+                                   ▼
+                    EDA 扩展入口（点菜单后运行，执行 eda_* 调用）
+                                   ▲
+                                   │ 只读状态
+                    EDA 小面板（连接状态 + 信息 + 设置）
 ```
 
-## 配合使用
+- 桥接不做审批、不做权限模式；拿到 MCP 令牌的 Agent 可以调用全部 EDA 接口。
+- 只有点菜单打开状态面板或设置页后才开始连接；关闭状态面板会断开连接，关闭设置页不影响，最小化也不会断开。
+- 插件不保存模型密钥。
 
-本扩展需要配合 **easyeda-api** Skill 一起使用。该 Skill 负责启动 Bridge Server、提供 EasyEDA API 文档与调用约定，并负责 AI 与 EDA 之间的完整工作流。
+## 手动接入方式
 
-## 快速开始
+**HTTP MCP**（Trae、Codex、Cursor、VS Code 等）：
 
-如果你已经熟悉终端、Node.js 和嘉立创EDA 扩展系统，可以直接走最短路径：
+```text
+URL:    http://127.0.0.1:<port>/mcp
+Header: Authorization: Bearer <token>
+```
 
-1. 安装 **Node.js 22 LTS** 或更高版本：<https://nodejs.org/zh-cn/download>
-2. 安装你的 AI 编程工具（任选其一）：
-  - **OpenCode**：`npm install -g opencode-ai`
-  - **Claude Code / QwenCode / KimiCode / WorkBuddy**：参考各自官网的安装说明
-  - **Cursor / Windsurf / Trae**：从官网下载安装包双击安装
-  - **Cline / Continue**：在 VS Code 扩展商店搜索安装
-3. 把 **easyeda-api** 安装到 AI 工具的全局 Skill 目录：
+**stdio 转发**（Claude Desktop、只支持 stdio 的客户端）：
 
-  **让 AI Agent 一句话代为安装**（推荐）：根据你使用的工具复制对应版本发给它：
+```text
+command: node
+args:    ["<服务包目录>/bridge.mjs", "--mcp-stdio"]
+cwd:     <服务包目录>
+```
 
-  - **OpenCode**：
-    > 请帮我从 <https://github.com/easyeda/easyeda-api-skill> 安装 easyeda-api skill 到 OpenCode 的全局 Skill 目录
+stdio 会先找正在运行的本地服务；找不到时自动在后台拉起一个，不会重复启动已有服务。
+如果客户端找不到 `node`，把 `command` 改成便携版的绝对路径：
+`%LOCALAPPDATA%\easyeda-gateway\node\v26.14.0\node.exe`（先运行过一次 bat 才会存在）。
+设置页「接入 Agent」会生成可直接复制的 JSON。
 
-  - **Claude Code**：
-    > 请帮我从 <https://github.com/easyeda/easyeda-api-skill> 安装 easyeda-api skill 到 Claude Code 的全局 Skill 目录
+## 客户端判断
 
-  - **Cursor / Cline / Continue / Windsurf / WorkBuddy / QwenCode / KimiCode / Trae**：
-    > 请帮我从 <https://github.com/easyeda/easyeda-api-skill> 下载并安装 easyeda-api skill
+| 客户端支持 | 用哪种 |
+|---|---|
+| `command` / `args`（stdio） | stdio，兼容性最好 |
+| `url` / `headers`（HTTP） | HTTP |
+| 两者都支持 | 优先 HTTP，失败再换 stdio |
+| 都没有 | 不是 MCP 客户端，接不了 |
 
-  **手动下载并解压**：如果手边没有 AI Agent，可以下载 zip 后解压到全局 Skill 目录：
-  - 下载压缩包：：[easyeda-api-skill.zip](https://github.com/easyeda/easyeda-api-skill/archive/refs/heads/main.zip)
-  - 解压目标：`~/.config/opencode/skills/easyeda-api/`（OpenCode 路径；其他工具请参考各自文档的全局 skills 目录）
-  - 详细步骤见 [FAQ.md § 5.2](https://github.com/easyeda/eext-run-api-gateway/FAQ.md#52-如果命令安装失败如何手动下载并安装-skill)
+## MCP 工具
 
-  进阶用户也可以使用 `npx clawhub@latest install ...` 的命令行方式，详见 [FAQ.md § 5.1](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md#51-从-clawhub-单行命令安装)。
-1. 启动 AI 工具：
-  - **OpenCode / Claude Code / QwenCode / KimiCode**：在终端运行 `opencode` / `claude` / `qwencode` / `kimi`（或对应命令）
-  - **Cursor / Windsurf / Trae / WorkBuddy**：双击桌面图标启动
-  - **Cline / Continue**：打开 VS Code
-2. 首次使用时按工具提示登录或选择模型，OpenCode 中可执行 `/connect` 选择免费模型
-6. 在嘉立创EDA 专业版安装 **Run API Gateway** 扩展，并在扩展管理器中勾选 **允许外部交互** 与 **显示在顶部菜单**
-7. 打开嘉立创EDA，看到顶部 **API Gateway** 菜单即可
-8. 回到 AI 工具，使用 `/easyeda-api skill` 让它帮你做事，例如：
-  - `使用 /easyeda-api skill 帮我检查当前原理图`
-  - `使用 /easyeda-api skill 帮我画一个 NE555 最小系统`
+| 工具 | 说明 |
+|---|---|
+| `eda_context` | 运行环境：runtime（desktop/browser）、EDA 版本、能力、画布选中（所有任务第一个调用） |
+| `eda_project` | 工程域：`get_status` / `list_projects` / `create_project`（从 0 建工程；创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board）/ `open_project` / `open_page`（返回 tabId）/ `save_document` / `close_document` |
+| `eda_api` | 查 API 文档：`query` 关键字检索；`className` / `methodName` 渐进查签名（兜底调用前使用） |
+| `eda_library` | 库：`list_libraries` / `search_devices`（支持 lcsc；结果带 supplierId / symbol / footprint）/ `batch_search_devices`（多关键词一次查，v4.1.103+）/ `search_footprints` / `search_models3d` / `bind_footprint` / `bind_model3d` / `copy_entry` / `create_device` / `create_footprint` / `create_symbol`（含向导几何）/ `get_source` / `update_source` / `modify_entry` / `render_entry` |
+| `eda_call` | 单次底层调用（兜底，先查 API） |
+| `eda_script` | 异步函数体兜底（120s 超时） |
+| `eda_pcb` | PCB：`get_snapshot`（组件带 primitiveId，含 outlineIds）/ `set_outline` / `add_pour` / `add_fill` / `get_stackup` / `set_layers` / `place_component` / `move_components`（自动重建覆铜）/ `route_tracks` / `start_auto_route`（默认 optimization 1，返回导线 / 过孔 / 未布通计数）/ `add_vias` / `set_designator`（位号文字）/ `delete_primitives` / `import_changes`（原理图→PCB）/ `commit_command_group`（提交遗留命令组） |
+| `eda_schematic` | 原理图：`get_snapshot` / `place_component` / `move_components` / `add_wires` / `add_net_label` / `add_net_flag` / `set_page_size` / `set_designator`（改名 + 位号文字）/ `delete_primitives` / `import_changes`（PCB→原理图） |
+| `eda_check` | 验证：`get_netlist` / `run_drc` / `get_unrouted` |
+| `eda_export` | 文件落盘：`export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` 预设 + `save_file` 任意接口兜底 |
+| `eda_task` | 按 taskId 查任务状态（超时 / 响应丢失后取回迟到结果） |
+| `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page`（原理图渲染图 png / svg）/ `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
+| `eda_order` | 下单：`order_pcb` / `order_smt` / `order_components` / `order_layout`；默认只回 URL，不自动打开不自动提交 |
 
-如果你是首次接触这些工具，请阅读 [FAQ.md](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md) 中的「从零开始使用教程」章节，里面有完整的逐步说明。
+兜底调用（`eda_call` / `eda_script`）的类参数名为 `className`，且必须先用 `eda_api` 确认签名；
+语义工具（`eda_pcb` 等）内部已做版本探测与 v3.2 降级，直接调用，失败按 `error.code` 处理。
 
-## 菜单操作
+API 索引通常不需要手动维护：运行时启动后会比较当前 EDA 版本与已有索引，版本不一致（包括 EDA 降级）
+就在后台自动重建并上传，不使用比当前 EDA 更新的索引；设置页的「更新 API 索引」只用于强制刷新。
 
-| 菜单项 | 说明 |
-|--------|------|
-| **Reconnect** | 立即重新扫描端口并连接 Bridge Server；可恢复被「停止连接」中止的会话 |
-| **Stop Connection** | 断开当前连接并停止自动重试，直到手动重连或重新开启自动连接 |
-| **Toggle Auto-Connect Status** | 切换自动连接状态并立即生效：关闭时会断开当前连接，开启时会立即尝试连接 |
-| **About...** | 显示版本和连接状态（含已停止/重试次数） |
+## 文件保存
 
-## 进阶内容
+是否写文件、写到哪个目录，由 Agent 根据用户设置的工作区决定；优先写用户工作区。
 
-连接失败、命令提示词、各组件职责、开发者本地调试模式等内容请查阅：
+- **EDA 产出的文件统一走 `eda_export`**：预设 `export_bom` / `export_gerber` / `export_pick_place` /
+  `export_step` / `export_pdf` / `export_netlist`（按当前激活文档自动选 PCB 或原理图接口）；
+  `save_file` 动作兜底任意返回文件的接口。桌面版传 `path` 直写（不覆盖，`overwrite: true` 先删），
+  不传弹保存对话框；**浏览器版直接返回 base64**，由 Agent 自己写盘。
+- BOM / 坐标文件是 UTF-16 LE + TSV（带 BOM），按 UTF-8 / 逗号解析会乱码。
+- Agent 自己生成的内容（报告、CSV、脚本）：直接用 Agent 自己的文件系统写，不走 MCP。
 
-- [FAQ 简体中文](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md) — 详细的环境准备、安装步骤、故障排查与示例
-- [FAQ English](https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.en.md) — Detailed setup, troubleshooting and examples
+单个工具结果超过 256KB 时，桥接会把完整 JSON 写入 `blobs/` 目录，返回 `path` 和 preview，Agent 直接读取该文件。
 
-也可直接访问 GitHub 在线版本：
+## 在线浏览器版
 
-- <https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.md>
-- <https://github.com/easyeda/eext-run-api-gateway/blob/main/FAQ.en.md>
+浏览器版没有桌面客户端的系统级接口：
 
-## 开源许可
+- `eda_context.eda.capabilities.systemApi` 为 `false`；
+- 不可用接口返回 `API_UNAVAILABLE_IN_BROWSER`；
+- 需要文件时 `eda_export` 直接返回 base64（超 256KB 走 blobs 文件），由 Agent 自己写盘。
 
-本扩展使用 [Apache License 2.0](https://choosealicense.com/licenses/apache-2.0/) 开源许可协议。
+## 安全边界
+
+- 服务只监听 `127.0.0.1`；除健康检查和配对外都需要 Bearer 令牌。
+- 桥接不做审批，拿到令牌的 Agent 可以执行全部 EDA 接口，包括 `sys_*`。
+- 请在 Agent 客户端里开启写操作确认，并在重要工程上先备份。
+- `eda_export`（含 `save_file` 动作）可以按 Agent 指定的绝对路径写入本机文件；请确认工作区路径。
+- 浏览器版跨域：公有云接受嘉立创EDA / EasyEDA 官方域名；本地 / 内网私有部署自动允许；
+  公网自定义域名的私有部署首次需要输入配对码。
+
+## 开发与目录
+
+```shell
+npm install
+npm run build     # 使用 extension.json 正式版本打包，不修改版本文件
+npm run build:dev # 临时版本 <version>-<MMDDHHmm>，只写入构建产物，不改本地文件
+npm run debug     # 联调，不递增版本
+npm run lint
+npm run index:generate   # 生成内置 API 索引（需运行中的客户端；--cli 免面板模式）
+```
+
+| 路径 | 内容 |
+|---|---|
+| `src/index.ts` | 扩展入口：后台运行时、菜单、状态小窗 / 设置页 |
+| `src/core/runtime.ts` | 后台运行时：连接、心跳、任务轮询、执行 |
+| `src/core/control.ts` | 设置页控制：配对、状态、MCP 配置、日志、诊断 |
+| `src/core/executor.ts` | 任务执行与结果规范化；语义工具路由 |
+| `src/core/tool-kit.ts` | 语义工具共享层：结果包装、运行时探测、校验、轮询 |
+| `src/core/project.ts` 等 | 语义工具实现：project / library / pcb / schematic / check / export / view / order |
+| `iframe/src/` | 设置面板源码（无框架） |
+| `bridge/bridge.mjs` | 本地桥接服务（单文件、零依赖） |
+| `bridge/AGENT-SETUP.md` | 给 Agent 看的自助接入指引 |
+| `build/` | 版本、资源、打包 |
+
+## 卸载
+
+1. EDA **高级 → 扩展管理**，卸载 Run API Gateway。
+2. 删除解压出来的服务文件夹。
+3. 如需清理令牌和日志，删除 `%LOCALAPPDATA%\easyeda-gateway`
+   （macOS / Linux：`~/.config/easyeda-gateway`）。
+4. 不需要便携 Node.js 时，删除 `%LOCALAPPDATA%\easyeda-gateway\node`。

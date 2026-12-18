@@ -1,13 +1,6 @@
 {
-	"About...": "About...",
-	"API Gateway": "API Gateway",
-	"Reconnect": "Reconnect",
-	"Stop Connection": "Stop Connection",
-	"Toggle Auto-Connect Status": "Toggle Auto-Connect Status",
+	"Open Run API Gateway...": "Open Run API Gateway...",
 	"Run API Gateway": "Run API Gateway",
-	"为 AI 编程工具提供 WebSocket 网关桥接服务": "Provides WebSocket gateway bridge service for AI programming tools",
-	"API": "API",
-	"Gateway": "Gateway",
-	"Bridge": "Bridge",
-	"AI": "AI"
+	"Bridge JLCEDA Pro (EasyEDA Pro) to local AI agents (Codex, Claude Code, Trae, WorkBuddy, ...) over MCP; the agent operates the current project directly.": "Bridge JLCEDA Pro (EasyEDA Pro) to local AI agents (Codex, Claude Code, Trae, WorkBuddy, ...) over MCP; the agent operates the current project directly.",
+	"Settings...": "Settings..."
 }

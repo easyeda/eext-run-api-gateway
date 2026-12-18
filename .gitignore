@@ -7,3 +7,8 @@
 /.eslintcache
 debug.log
 /tmp/
+/build/assets/
+/iframe/index.html
+/iframe/settings.html
+/iframe/permission.html
+/bridge/endpoint.json

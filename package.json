@@ -1,23 +1,37 @@
 {
-	"name": "pro-api-sdk",
-	"version": "1.0.9",
-	"description": "嘉立创EDA & EasyEDA 专业版扩展 API 开发工具",
-	"author": "JLCEDA <support@lceda.cn>",
+	"name": "run-api-gateway",
+	"type": "module",
+	"version": "2.0.0",
+	"description": "Run API Gateway：把嘉立创EDA专业版通过 MCP 桥接给本机 AI Agent",
+	"author": "EasyEDA",
 	"license": "Apache-2.0",
 	"homepage": "https://pro.lceda.cn/",
 	"engines": {
 		"node": ">=20.17.0"
 	},
 	"scripts": {
+		"version:bump": "ts-node ./build/version.ts",
+		"version:restore": "ts-node ./build/restore.ts",
+		"assets": "ts-node ./build/assets.ts",
 		"compile": "rimraf ./dist/ && ts-node ./config/esbuild.prod.ts",
+		"packaged": "ts-node ./build/packaged.ts",
 		"lint": "eslint",
 		"fix": "eslint --fix",
-		"build": "npm run compile && ts-node ./build/packaged.ts"
+		"build": "ts-node ./build/build.ts",
+		"build:dev": "ts-node ./build/build.ts --dev",
+		"index:generate": "node tools/gen-api-index.mjs",
+		"debug": "npm run assets && ts-node ./build/dev.ts",
+		"update:check": "ts-node ./build/update.ts check",
+		"update": "ts-node ./build/update.ts update && npm install",
+		"manifest:generate": "npm install && ts-node ./build/manifest.ts generate",
+		"manifest:bump": "npm install && ts-node ./build/manifest.ts bump && npm install",
+		"dev:repack": "ts-node ./build/dev-repack.ts"
 	},
 	"devDependencies": {
 		"@antfu/eslint-config": "^5.4.1",
-		"@jlceda/pro-api-types": "^0.2.21",
+		"@jlceda/pro-api-types": "^0.4.29",
 		"@types/fs-extra": "^11.0.4",
+		"@types/ws": "^8.5.13",
 		"esbuild": "^0.24.2",
 		"eslint": "^9.37.0",
 		"fs-extra": "^11.3.0",
@@ -27,12 +41,13 @@
 		"rimraf": "^6.0.1",
 		"simple-git-hooks": "^2.13.1",
 		"ts-node": "^10.9.2",
-		"typescript": "^5.7.3"
+		"typescript": "^5.7.3",
+		"ws": "^8.18.0"
 	},
 	"simple-git-hooks": {
 		"pre-commit": "npx lint-staged"
 	},
 	"lint-staged": {
-		"*": "eslint --fix"
+		"*.{js,ts,mjs,cjs}": "eslint --fix"
 	}
 }

@@ -1,4 +1,5 @@
 /.git/
+/.github/
 /.husky/
 /.vscode/
 /build/
@@ -6,8 +7,11 @@
 /coverage/
 /node_modules/
 /src/
+/tools/
 /.editorconfig
+/.edaignore
 /.gitattributes
+AGENTS.md
 /.gitignore
 /.npmrc
 /eslint.config.mjs
@@ -16,3 +20,7 @@
 /tsconfig.json
 .eslintcache
 debug.log
+/bridge/
+/iframe/src/
+/tmp/
+/docs/

@@ -1,9 +1,6 @@
 name: Build branch
 
 on:
-  push:
-    branches:
-      - 'v2.*'
   workflow_dispatch:
 
 permissions:
@@ -30,12 +27,12 @@ jobs:
         run: npm run lint
 
       - name: Build project
-        run: npm run build
+        run: npm run build:dev
 
-      - name: Get version & extension name from extension.json
+      - name: Get build version & extension name
         id: meta
         run: |
-          echo "VERSION=$(jq -r .version extension.json)" >> $GITHUB_ENV
+          echo "VERSION=$(cat tmp/build-version.txt)" >> $GITHUB_ENV
           echo "EEXTNAME=$(jq -r .name extension.json)" >> $GITHUB_ENV
 
       - name: Upload build artifact

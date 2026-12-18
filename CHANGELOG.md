@@ -1,76 +1,34 @@
-# 1.0.9 2026.11.19
+# 2.0.0 - 2026.12.15
 
-1. 新增外部交互权限检测：未开启时明确提示「请开启允许外部交互后重试」，并停止无意义的重试；开启后由看门狗/标签页可见性恢复自动重连
-2. WebSocket ID 前缀加入激活级随机量：扩展 reload/热更新后序号会从 1 重新开始，旧连接未清干净时新实例会和旧连接撞同一个 ID，`register` 再次变成空操作（只有重启浏览器能恢复）
-3. 跟踪并关闭所有尚未 settle 的扫描连接：取消、停止、停用扩展时不再留下僵尸 socket
-4. 桥接端 close 事件按「是否仍是当前连接」判断后再删除窗口；register 时主动关闭同 `windowId` 的旧连接，避免稳定 `windowId` 下旧连接的 close 误删新连接
-5. 端口尝试失败后迟到的握手消息分支补关闭 WebSocket 句柄
+## 中文
 
-# 1.0.8 2026.11.09
+此版本为 Run API Gateway 重大破坏性版本更新。请安装后根据教程步骤使用 agent 重新安装连接。
 
-1. 修正端口扫描复用同一个 WebSocket ID 的问题：官方 `sys_WebSocket.register` 对已存在的活跃同 ID 连接不会应用新参数，上一条连接没关干净时后续 register 全部成为空操作，导致扩展持续报「未找到 Bridge 服务」且手动重连也无法恢复。现在每次尝试都使用新的 ID
-2. 移除 5 次重试后彻底放弃的行为，改为指数退避（3s 起，最长 30s）持续重试，桥接服务晚启动或中途重启都能自行恢复
-3. 新增标签页可见性自愈：后台标签页定时器被浏览器冻结导致心跳停摆、连接被桥接服务摘除后，切回前台会立即检查——已断开或真实收信沉默超过掉线判定上限时直接重连，否则补一次心跳探测
-4. 心跳判定改用「最近收到消息的时刻」，并识别迟到的定时器 tick，避免无谓的重连风暴。迟到有两种成因：后台标签页被浏览器节流，以及执行中的代码长时间占用主线程（执行代码与心跳共用同一事件循环）。后者原先会让扩展在一段长任务执行到一半时掐掉自己的连接、使该次调用失败
-5. 修正切换自动连接开关只写入存储、需重启 EDA 才生效的问题
-6. 优先重试上次连接成功的端口，缩短重连耗时
-7. 窗口注册消息发送失败时不再误报连接成功；执行结果无法序列化时回传错误，避免请求方等待超时；端口尝试超时后迟到的握手消息不再改写连接状态
-8. `windowId` 改为在同一标签页内保持稳定（存于 `sessionStorage`）。此前每次连接都重新生成，桥接端会把「同一个标签页重连」当成「旧窗口消失、新窗口出现」，调用方此前指定的窗口在一次心跳抖动后即失效，多窗口场景下后续操作可能落到另一个工程上
-9. 执行结果或错误消息在连接不可用时进入补发队列，重连后立即补发；连接仍可用时也会在下一次心跳补发。此前结果只有一次发送机会，断连即永久丢失，而 EDA 内的改动已经真实发生，调用方重试就会执行第二次
-
-# 1.0.7 2026.11.05
-
-1. README补充完整github链接
+1. 移除websocket通讯方式，改为mcp/http，增强连接稳定性
+2. 支持提示词让AI自动安装mcp
+3. 手动启动和关闭桥接
+4. 完整覆盖旧版功能，提供 13 个mcp工具
+5. 自带SKILL，agent安装时自动安装，无需旧版大量skill文档，agent按需查询api
+6. 增加弹窗界面和设置
 
 
-# 1.0.6
+## English
 
-1. 拆分文档为 README.md / README.en.md / FAQ.md / FAQ.en.md，README 只留快速路径，FAQ 留所有排查细节
-2. README 新增「让 AI Agent 一句话代为安装 easyeda-api Skill」入口（含 easyeda-api-skill GitHub 链接）
-3. README 新增手动下载 zip 安装方式（备用入口）
-4. README 工具列表扩展：增加 Cursor / Cline / Continue / Windsurf / WorkBuddy / Trae
-5. README 去除硬编码 OpenCode，第 2、4 步按工具类型分组列出安装/启动方式
-6. 快速开始第 8 步示例从「嘉立创EDA，启动！」改为可操作的 `/easyeda-api skill` 调用示例
-7. FAQ § 5.1 收录 PowerShell / Windows cmd / macOS-Linux 三种命令行安装命令（原 README 命令迁入）
-8. FAQ § 11 新增 11.7 网络代理与 11.8 端口冲突排查
+This is a major break release of Run API Gateway. After installing it, reinstall and reconnect the
+agent by following the guide.
 
-# 1.0.5
+1. Removed the WebSocket transport and switched to MCP/HTTP for more reliable connections.
+2. The agent can install the MCP service from a prompt.
+3. The bridge is started and stopped manually.
+4. Full feature coverage of the previous version. Provide 13 mcp tools.
+5. Bundled skill; the agent installs it automatically and queries the API on demand, so the large
+   legacy skill docs are no longer needed.
+6. Added the settings window and UI.
 
-1. 增加 cmd 命令的文档
 
-# 1.0.4
 
-1. 新增 Skill 手动安装方式，并提供中国大陆用户优化的直接下载地址
+# 1.0.X 旧版本记录 / Legacy releases
 
-# 1.0.3
+https://github.com/easyeda/eext-run-api-gateway/blob/v1.0.9-ws-latest/CHANGELOG.md
 
-1. 修正 README ASCII 格式
-
-# 1.0.2
-
-1. 提供完整新用户初始化使用指南
-
-# 1.0.1
-
-1. 优化配置路径
-
-# 1.0.0
-
-正式发布
-
-1. 优化扩展体积，移除/压缩资源
-2. 修正 README 中的架构图
-3. 将顶部菜单扩充到多图页类型
-
-# 0.1.2
-
-1. 修正 README 中的描述语法
-
-# 0.1.1
-
-1. 修正无法停止连接尝试的问题
-2. 提供更为精确的使用教程
-
-# 0.1.0
-
-初始版本
+V1.x 版代码分支 / V1.x code branch: https://github.com/easyeda/eext-run-api-gateway/tree/v1.0.9-ws-latest

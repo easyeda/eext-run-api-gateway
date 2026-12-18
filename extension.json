@@ -2,28 +2,35 @@
 	"name": "run-api-gateway",
 	"uuid": "bded3619ce6a4e60a35c7f4a84739702",
 	"displayName": "Run API Gateway",
-	"description": "为 AI 编程工具提供 WebSocket 网关桥接服务",
-	"version": "1.0.9",
+	"description": "Bridge JLCEDA Pro (EasyEDA Pro) to local AI agents (Codex, Claude Code, Trae, WorkBuddy, ...) over MCP; the agent operates the current project directly.",
+	"version": "2.0.0",
 	"publisher": "EasyEDA",
 	"engines": {
-		"eda": "~3.2.0"
+		"eda": "^3.2.210"
 	},
 	"license": "Apache-2.0",
 	"repository": {
 		"type": "extension-store",
-		"url": "https://github.com/easyeda/eext-run-api-gateway"
+		"url": "https://github.com/easyeda/eext-run-api-gateway/"
 	},
 	"categories": "Other",
 	"keywords": [
-		"API",
-		"Gateway",
-		"Bridge",
-		"AI"
+		"AI",
+		"Agent",
+		"MCP",
+		"Codex",
+		"Trae",
+		"Claude Code",
+		"WorkBuddy",
+		"DeepSeek Harness",
+		"Kimi Code",
+		"MiniMax Code",
+		"Pi"
 	],
 	"images": {
-		"logo": "./images/logo.jpg"
+		"logo": "./images/logo.png"
 	},
-	"homepage": "https://github.com/easyeda/eext-run-api-gateway",
+	"homepage": "https://github.com/easyeda/eext-run-api-gateway/",
 	"bugs": "https://github.com/easyeda/eext-run-api-gateway/issues",
 	"activationEvents": {
 		"onStartupFinished": true
@@ -33,168 +40,72 @@
 	"headerMenus": {
 		"home": [
 			{
-				"id": "API Gateway",
-				"title": "API Gateway",
+				"id": "agentHubHome",
+				"title": "Run API Gateway",
 				"menuItems": [
 					{
-						"id": "Reconnect",
-						"title": "Reconnect",
-						"registerFn": "reconnect"
+						"id": "agentHubHomeOpen",
+						"title": "Open Run API Gateway...",
+						"registerFn": "openPanel"
 					},
 					{
-						"id": "StopConnection",
-						"title": "Stop Connection",
-						"registerFn": "stopConnection"
-					},
-					{
-						"id": "ToggleAutoConnect",
-						"title": "Toggle Auto-Connect Status",
-						"registerFn": "toggleAutoConnect"
-					},
-					{
-						"id": "About",
-						"title": "About...",
-						"registerFn": "about"
+						"id": "agentHubHomeSettings",
+						"title": "Settings...",
+						"registerFn": "openSettings"
 					}
 				]
 			}
 		],
 		"blank": [
 			{
-				"id": "API Gateway",
-				"title": "API Gateway",
+				"id": "agentHubBlank",
+				"title": "Run API Gateway",
 				"menuItems": [
 					{
-						"id": "Reconnect",
-						"title": "Reconnect",
-						"registerFn": "reconnect"
+						"id": "agentHubBlankOpen",
+						"title": "Open Run API Gateway...",
+						"registerFn": "openPanel"
 					},
 					{
-						"id": "StopConnection",
-						"title": "Stop Connection",
-						"registerFn": "stopConnection"
-					},
-					{
-						"id": "ToggleAutoConnect",
-						"title": "Toggle Auto-Connect Status",
-						"registerFn": "toggleAutoConnect"
-					},
-					{
-						"id": "About",
-						"title": "About...",
-						"registerFn": "about"
+						"id": "agentHubBlankSettings",
+						"title": "Settings...",
+						"registerFn": "openSettings"
 					}
 				]
 			}
 		],
 		"sch": [
 			{
-				"id": "API Gateway",
-				"title": "API Gateway",
+				"id": "agentHubSch",
+				"title": "Run API Gateway",
 				"menuItems": [
 					{
-						"id": "Reconnect",
-						"title": "Reconnect",
-						"registerFn": "reconnect"
+						"id": "agentHubSchOpen",
+						"title": "Open Run API Gateway...",
+						"registerFn": "openPanel"
 					},
 					{
-						"id": "StopConnection",
-						"title": "Stop Connection",
-						"registerFn": "stopConnection"
-					},
-					{
-						"id": "ToggleAutoConnect",
-						"title": "Toggle Auto-Connect Status",
-						"registerFn": "toggleAutoConnect"
-					},
-					{
-						"id": "About",
-						"title": "About...",
-						"registerFn": "about"
-					}
-				]
-			}
-		],
-		"symbol": [
-			{
-				"id": "API Gateway",
-				"title": "API Gateway",
-				"menuItems": [
-					{
-						"id": "Reconnect",
-						"title": "Reconnect",
-						"registerFn": "reconnect"
-					},
-					{
-						"id": "StopConnection",
-						"title": "Stop Connection",
-						"registerFn": "stopConnection"
-					},
-					{
-						"id": "ToggleAutoConnect",
-						"title": "Toggle Auto-Connect Status",
-						"registerFn": "toggleAutoConnect"
-					},
-					{
-						"id": "About",
-						"title": "About...",
-						"registerFn": "about"
+						"id": "agentHubSchSettings",
+						"title": "Settings...",
+						"registerFn": "openSettings"
 					}
 				]
 			}
 		],
 		"pcb": [
 			{
-				"id": "API Gateway",
-				"title": "API Gateway",
+				"id": "agentHubPcb",
+				"title": "Run API Gateway",
 				"menuItems": [
 					{
-						"id": "Reconnect",
-						"title": "Reconnect",
-						"registerFn": "reconnect"
+						"id": "agentHubPcbOpen",
+						"title": "Open Run API Gateway...",
+						"registerFn": "openPanel"
 					},
 					{
-						"id": "StopConnection",
-						"title": "Stop Connection",
-						"registerFn": "stopConnection"
-					},
-					{
-						"id": "ToggleAutoConnect",
-						"title": "Toggle Auto-Connect Status",
-						"registerFn": "toggleAutoConnect"
-					},
-					{
-						"id": "About",
-						"title": "About...",
-						"registerFn": "about"
-					}
-				]
-			}
-		],
-		"footprint": [
-			{
-				"id": "API Gateway",
-				"title": "API Gateway",
-				"menuItems": [
-					{
-						"id": "Reconnect",
-						"title": "Reconnect",
-						"registerFn": "reconnect"
-					},
-					{
-						"id": "StopConnection",
-						"title": "Stop Connection",
-						"registerFn": "stopConnection"
-					},
-					{
-						"id": "ToggleAutoConnect",
-						"title": "Toggle Auto-Connect Status",
-						"registerFn": "toggleAutoConnect"
-					},
-					{
-						"id": "About",
-						"title": "About...",
-						"registerFn": "about"
+						"id": "agentHubPcbSettings",
+						"title": "Settings...",
+						"registerFn": "openSettings"
 					}
 				]
 			}

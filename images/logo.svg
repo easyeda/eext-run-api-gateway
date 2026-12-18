@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Run API Gateway">
+	<defs>
+		<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+			<stop offset="0" stop-color="#3d6bff" />
+			<stop offset="0.52" stop-color="#6d5cfa" />
+			<stop offset="1" stop-color="#9b5cf6" />
+		</linearGradient>
+		<radialGradient id="glow" cx="0.20" cy="0.12" r="1.05">
+			<stop offset="0" stop-color="#ffffff" stop-opacity="0.30" />
+			<stop offset="0.60" stop-color="#ffffff" stop-opacity="0" />
+		</radialGradient>
+		<linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+			<stop offset="0" stop-color="#ffffff" />
+			<stop offset="1" stop-color="#c8f6ff" />
+		</linearGradient>
+		<filter id="shadow" x="-14%" y="-14%" width="128%" height="136%">
+			<feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#1b1f6b" flood-opacity="0.32" />
+		</filter>
+		<clipPath id="round">
+			<rect width="1024" height="1024" rx="232" />
+		</clipPath>
+		<mask id="faceCut">
+			<rect width="1024" height="1024" fill="#ffffff" />
+			<rect x="400" y="448" width="92" height="118" rx="46" fill="#000000" />
+			<rect x="532" y="448" width="92" height="118" rx="46" fill="#000000" />
+			<path d="M452 620 Q512 668 572 620" fill="none" stroke="#000000" stroke-width="26" stroke-linecap="round" />
+		</mask>
+	</defs>
+
+	<g clip-path="url(#round)">
+		<rect width="1024" height="1024" fill="url(#bg)" />
+		<rect width="1024" height="1024" fill="url(#glow)" />
+		<g fill="none" stroke="#ffffff" stroke-width="2" opacity="0.10">
+			<circle cx="512" cy="512" r="348" />
+			<circle cx="512" cy="512" r="436" />
+		</g>
+	</g>
+
+	<!-- Agent 天线：顶部星芒 + 连接杆 -->
+	<g filter="url(#shadow)">
+		<rect x="500" y="238" width="24" height="104" rx="12" fill="#ffffff" />
+		<path d="M512 148 Q526 204 582 218 Q526 232 512 288 Q498 232 442 218 Q498 204 512 148 Z" fill="url(#spark)" />
+	</g>
+
+	<!-- Agent 头部：白色机器人脸，眼睛和微笑镂空 -->
+	<g filter="url(#shadow)" fill="#ffffff" mask="url(#faceCut)">
+		<rect x="300" y="320" width="424" height="380" rx="110" />
+		<rect x="244" y="438" width="56" height="144" rx="28" />
+		<rect x="724" y="438" width="56" height="144" rx="28" />
+	</g>
+</svg>

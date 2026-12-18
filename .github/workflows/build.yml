@@ -1,10 +1,6 @@
 name: Build and Release
 
 on:
-  push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
@@ -30,41 +26,25 @@ jobs:
       - name: Build project
         run: npm run build
 
-      - name: Get version & extension name from extension.json
+      - name: Get version & extension name
         id: meta
         run: |
-          echo "VERSION=$(jq -r .version extension.json)" >> $GITHUB_ENV
+          BASE_VERSION=$(jq -r .version extension.json)
+          echo "BASE_VERSION=$BASE_VERSION" >> $GITHUB_ENV
+          echo "VERSION=$BASE_VERSION" >> $GITHUB_ENV
           echo "EEXTNAME=$(jq -r .name extension.json)" >> $GITHUB_ENV
-
-      - name: Check and create tag
-        id: check_tag
-        run: |
-          VERSION=${{ env.VERSION }}
-          TAG="v${VERSION}"
-
-          echo "🔎 检查 tag $TAG 是否存在..."
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "⚠️ Tag $TAG 已存在，跳过发布。"
-            echo "SKIP_RELEASE=true" >> $GITHUB_ENV
-          else
-            echo "✅ Tag $TAG 不存在，创建并推送。"
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "Release $TAG"
-            git push origin "$TAG"
-            echo "SKIP_RELEASE=false" >> $GITHUB_ENV
-          fi
+          echo "SKIP_RELEASE=false" >> $GITHUB_ENV
 
       - name: Extract changelog for version
         if: env.SKIP_RELEASE == 'false'
         id: changelog
         run: |
-          VERSION=${{ env.VERSION }}
+          VERSION=${{ env.BASE_VERSION }}
           EEXTNAME=${{ env.EEXTNAME }}
           echo "🔎 Extracting changelog for version $VERSION from CHANGELOG.md"
           ESCAPED_VERSION=$(echo "$VERSION" | sed 's/\./\\./g')
 
-          if [ -f ]; then
+          if [ -f CHANGELOG.md ]; then
             # 支持多种 CHANGELOG 格式（兼容大小写 V）：
             # - # v1.5.3 或 # V1.5.3 或 # 1.5.3
             # - ## v1.5.3 或 ## V1.5.3 或 ## 1.5.3
@@ -173,7 +153,15 @@ jobs:
                 jq --slurpfile i18n "$ZH_I18N" '
                   (if .displayName then .displayName = ($i18n[0].displayName // $i18n[0][.displayName] // .displayName) else . end) |
                   (if .description then .description = ($i18n[0].description // $i18n[0][.description] // .description) else . end) |
-                  (if .keywords then .keywords = [.keywords[] | ($i18n[0][.] // .)] else . end)
+                  (if .keywords then .keywords = [.keywords[] | ($i18n[0][.] // .)] else . end) |
+                  (if .headerMenus then
+                    .headerMenus |= with_entries(
+                      .value |= map(
+                        .title = ($i18n[0][.title] // .title)
+                        | (if .menuItems then .menuItems |= map(.title = ($i18n[0][.title] // .title)) else . end)
+                      )
+                    )
+                  else . end)
                 ' extension.json > "$TMP_EXT" && mv "$TMP_EXT" extension.json
                 echo "extension.json swapped to zh-Hans"
               fi
@@ -242,7 +230,15 @@ jobs:
                 jq --slurpfile i18n "$EN_I18N" '
                   (if .displayName then .displayName = ($i18n[0].displayName // $i18n[0][.displayName] // .displayName) else . end) |
                   (if .description then .description = ($i18n[0].description // $i18n[0][.description] // .description) else . end) |
-                  (if .keywords then .keywords = [.keywords[] | ($i18n[0][.] // .)] else . end)
+                  (if .keywords then .keywords = [.keywords[] | ($i18n[0][.] // .)] else . end) |
+                  (if .headerMenus then
+                    .headerMenus |= with_entries(
+                      .value |= map(
+                        .title = ($i18n[0][.title] // .title)
+                        | (if .menuItems then .menuItems |= map(.title = ($i18n[0][.title] // .title)) else . end)
+                      )
+                    )
+                  else . end)
                 ' extension.json > "$TMP_EXT" && mv "$TMP_EXT" extension.json
                 echo "extension.json swapped to en"
               fi
