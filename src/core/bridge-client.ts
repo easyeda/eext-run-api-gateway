@@ -31,15 +31,278 @@ export interface RequestOptions {
 
 const PERMISSION_RE = /外部交互|权限|拒绝|禁止|不允许|未授权|无权限|permission|external interaction|not allowed|denied|forbidden|not authorized|unauthorized|eacces|not enabled/i;
 
+/** 桥接服务响应（HTTP Response 与 WebSocket RPC 结果的统一视图） */
+interface BridgeResponse {
+	ok: boolean;
+	status: number;
+	text: () => Promise<string>;
+	json: () => Promise<any>;
+}
+
+function getWebSocketCtor(): typeof WebSocket | null {
+	try {
+		const ctor = (globalThis as any).WebSocket || (globalThis as any).window?.WebSocket;
+		return typeof ctor === 'function' ? ctor as typeof WebSocket : null;
+	}
+	catch {
+		return null;
+	}
+}
+
+function isLocalBridgeUrl(url: string): boolean {
+	return /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?:\/|$)/i.test(url);
+}
+
+interface WsRpcResult {
+	status: number;
+	headers: Record<string, string>;
+	body: string;
+}
+
+class WsResponse implements BridgeResponse {
+	readonly ok: boolean;
+	readonly status: number;
+
+	constructor(private readonly result: WsRpcResult) {
+		this.status = Number(result.status) || 0;
+		this.ok = this.status >= 200 && this.status < 300;
+	}
+
+	async text(): Promise<string> {
+		return this.result.body;
+	}
+
+	async json(): Promise<any> {
+		return JSON.parse(this.result.body || '{}');
+	}
+}
+
+/**
+ * 浏览器版回退通道：JLCONE 等内嵌 Chromium 会按 PNA 拦截公网页面到 127.0.0.1 的 fetch/XHR，
+ * 但 WebSocket 仍可连接；这里把同样的 HTTP 路径封装成 WebSocket RPC。
+ */
+class WsConnection {
+	private ws: WebSocket | null = null;
+	private opening: Promise<void> | null = null;
+	private pending = new Map<number, { resolve: (result: WsRpcResult) => void; reject: (error: Error) => void; timer: number }>();
+	private nextId = 1;
+
+	constructor(private readonly host: Host, private readonly url: string) {}
+
+	private ensureOpen(timeout: number): Promise<void> {
+		if (this.ws && this.ws.readyState === 1) {
+			return Promise.resolve();
+		}
+		if (this.opening) {
+			return this.opening;
+		}
+		this.opening = new Promise<void>((resolve, reject) => {
+			const Ctor = getWebSocketCtor();
+			if (!Ctor) {
+				this.opening = null;
+				reject(new BridgeError('NETWORK', 'WebSocket is not available in this runtime'));
+				return;
+			}
+			let ws: WebSocket;
+			try {
+				ws = new Ctor(this.url);
+			}
+			catch (error) {
+				this.opening = null;
+				reject(new BridgeError('NETWORK', String((error as any)?.message || error)));
+				return;
+			}
+			let settled = false;
+			let timer = 0;
+			const failOpen = (message: string) => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				this.host.clearTimeout(timer);
+				this.opening = null;
+				reject(new BridgeError('NETWORK', message));
+			};
+			timer = this.host.setTimeout(() => {
+				failOpen(`WebSocket connection to ${this.url} timed out`);
+				try {
+					ws.close();
+				}
+				catch { /* ignore */ }
+			}, Math.max(500, timeout));
+			ws.onopen = () => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				this.host.clearTimeout(timer);
+				this.opening = null;
+				this.ws = ws;
+				resolve();
+			};
+			ws.onerror = () => {
+				failOpen(`WebSocket connection to ${this.url} failed`);
+			};
+			ws.onclose = () => {
+				failOpen(`WebSocket connection to ${this.url} closed`);
+				if (this.ws === ws) {
+					this.ws = null;
+				}
+				for (const [, entry] of this.pending) {
+					this.host.clearTimeout(entry.timer);
+					entry.reject(new BridgeError('NETWORK', 'WebSocket connection closed'));
+				}
+				this.pending.clear();
+			};
+			ws.onmessage = (event: MessageEvent) => {
+				let message: any;
+				try {
+					message = JSON.parse(typeof event.data === 'string' ? event.data : '');
+				}
+				catch {
+					return;
+				}
+				const id = Number(message?.id);
+				const entry = this.pending.get(id);
+				if (!entry) {
+					return;
+				}
+				this.pending.delete(id);
+				this.host.clearTimeout(entry.timer);
+				entry.resolve({
+					status: Number(message.status) || 200,
+					headers: message.headers && typeof message.headers === 'object' ? message.headers : {},
+					body: typeof message.body === 'string' ? message.body : '',
+				});
+			};
+		});
+		return this.opening;
+	}
+
+	async call(method: string, path: string, body: string | undefined, headers: Record<string, string>, timeout: number): Promise<WsRpcResult> {
+		await this.ensureOpen(Math.min(timeout, 5000));
+		const ws = this.ws;
+		if (!ws || ws.readyState !== 1) {
+			throw new BridgeError('NETWORK', 'WebSocket is not open');
+		}
+		const id = this.nextId++;
+		return await new Promise<WsRpcResult>((resolve, reject) => {
+			const timer = this.host.setTimeout(() => {
+				this.pending.delete(id);
+				reject(new BridgeError('TIMEOUT', `WebSocket request timed out after ${timeout} ms`));
+			}, timeout);
+			this.pending.set(id, { resolve, reject, timer });
+			try {
+				ws.send(JSON.stringify({ id, method, path, headers, body }));
+			}
+			catch (error) {
+				this.host.clearTimeout(timer);
+				this.pending.delete(id);
+				reject(new BridgeError('NETWORK', String((error as any)?.message || error)));
+			}
+		});
+	}
+
+	close(): void {
+		const ws = this.ws;
+		this.ws = null;
+		this.opening = null;
+		try {
+			ws?.close();
+		}
+		catch { /* ignore */ }
+		for (const [, entry] of this.pending) {
+			this.host.clearTimeout(entry.timer);
+			entry.reject(new BridgeError('NETWORK', 'WebSocket connection closed'));
+		}
+		this.pending.clear();
+	}
+}
+
 export class BridgeClient {
 	base = '';
 	token = '';
 	needsPermission = false;
+	private wsBase = '';
+	private ws: WsConnection | null = null;
 
 	constructor(private readonly host: Host, readonly clientId: string, readonly leaseId: string) {}
 
 	private raw(url: string, method: string, data?: string, headers: Record<string, string> = {}): Promise<Response> {
 		return this.host.eda.sys_ClientUrl.request(url, method, data, { headers });
+	}
+
+	private async httpResponse(url: string, method: string, data?: string, headers: Record<string, string> = {}): Promise<BridgeResponse> {
+		const res = await this.raw(url, method, data, headers);
+		return {
+			ok: !!res.ok,
+			status: Number(res.status) || 0,
+			text: async () => await res.text(),
+			json: async () => await res.json(),
+		};
+	}
+
+	private resetWs(): void {
+		this.ws?.close();
+		this.ws = null;
+		this.wsBase = '';
+	}
+
+	private async wsResponse(url: string, method: string, data: string | undefined, headers: Record<string, string>, timeout: number): Promise<BridgeResponse> {
+		const parsed = new URL(url);
+		const base = `${parsed.protocol}//${parsed.host}`;
+		if (!this.ws || this.wsBase !== base) {
+			this.ws?.close();
+			this.ws = new WsConnection(this.host, `${base.replace(/^http/i, 'ws')}/ws`);
+			this.wsBase = base;
+		}
+		const result = await this.ws.call(method, `${parsed.pathname}${parsed.search}`, data, headers, timeout);
+		return new WsResponse(result);
+	}
+
+	private canUseWs(url: string): boolean {
+		let browser = false;
+		try {
+			browser = !this.host.eda.sys_Environment?.isClient?.();
+		}
+		catch {
+			browser = false;
+		}
+		return browser && !!getWebSocketCtor() && isLocalBridgeUrl(url);
+	}
+
+	private async send(url: string, method: string, data: string | undefined, headers: Record<string, string>, timeout: number): Promise<BridgeResponse> {
+		if (this.wsBase && url.startsWith(this.wsBase)) {
+			try {
+				return await this.wsResponse(url, method, data, headers, timeout);
+			}
+			catch (error) {
+				const wrapped = this.wrap(error);
+				if (wrapped.code === 'PERMISSION_DENIED' || !this.canUseWs(url)) {
+					throw error;
+				}
+				// WebSocket 断开（桥接重启等）：重建一次连接
+				this.resetWs();
+				return await this.wsResponse(url, method, data, headers, timeout);
+			}
+		}
+		try {
+			return await this.withTimeout(this.httpResponse(url, method, data, headers), timeout);
+		}
+		catch (error) {
+			const wrapped = this.wrap(error);
+			if (wrapped.code === 'PERMISSION_DENIED' || !this.canUseWs(url)) {
+				throw error;
+			}
+			// 浏览器版本地网络被 PNA/CORS 拦截时改走 WebSocket RPC
+			try {
+				return await this.wsResponse(url, method, data, headers, timeout);
+			}
+			catch {
+				this.resetWs();
+				throw error;
+			}
+		}
 	}
 
 	private async withTimeout<T>(promise: Promise<T>, timeout: number): Promise<T> {
@@ -149,9 +412,9 @@ export class BridgeClient {
 			headers['Content-Type'] = 'application/json';
 			data = JSON.stringify(options.body);
 		}
-		let res: Response;
+		let res: BridgeResponse;
 		try {
-			res = await this.withTimeout(this.raw(this.base + path, options.method || 'GET', data, headers), options.timeout ?? REQUEST_TIMEOUT_MS);
+			res = await this.send(this.base + path, options.method || 'GET', data, headers, options.timeout ?? REQUEST_TIMEOUT_MS);
 		}
 		catch (error) {
 			throw this.wrap(error);
@@ -173,17 +436,49 @@ export class BridgeClient {
 
 	/** 免令牌健康检查；不是本服务或不可达时返回 null */
 	async health(base: string, timeout = 1500): Promise<Health | null> {
+		const url = `${base}/v1/health`;
+		const parse = (json: any): Health | null => json?.ok && json.data?.service === SERVICE ? json.data as Health : null;
+		if (this.wsBase === base) {
+			try {
+				const res = await this.wsResponse(url, 'GET', undefined, {}, timeout);
+				if (res.ok) {
+					const health = parse(await res.json());
+					if (health) {
+						return health;
+					}
+				}
+			}
+			catch { /* 下面重试 HTTP / 重建 WS */ }
+			this.resetWs();
+		}
 		try {
-			const res = await this.withTimeout(this.raw(`${base}/v1/health`, 'GET'), timeout);
+			const res = await this.withTimeout(this.httpResponse(url, 'GET'), timeout);
 			if (!res.ok) {
 				return null;
 			}
-			const json = await res.json();
-			return json?.ok && json.data?.service === SERVICE ? json.data as Health : null;
+			return parse(await res.json());
 		}
 		catch (error) {
-			this.wrap(error);
-			return null;
+			const wrapped = this.wrap(error);
+			if (wrapped.code === 'PERMISSION_DENIED' || !this.canUseWs(url)) {
+				return null;
+			}
+			try {
+				const res = await this.wsResponse(url, 'GET', undefined, {}, timeout);
+				if (!res.ok) {
+					this.resetWs();
+					return null;
+				}
+				const health = parse(await res.json());
+				if (!health) {
+					this.resetWs();
+				}
+				return health;
+			}
+			catch {
+				this.resetWs();
+				return null;
+			}
 		}
 	}
 

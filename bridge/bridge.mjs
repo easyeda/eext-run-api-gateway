@@ -27,6 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import readline from 'node:readline';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 /* ------------------------------------------------------------------ */
@@ -1484,6 +1485,267 @@ async function handleRequest(req, res) {
 }
 
 /* ------------------------------------------------------------------ */
+/* WebSocket RPC 通道（浏览器版回退：JLCONE 等内嵌 Chromium 会按 PNA 拦截   */
+/* 公网页面 fetch 127.0.0.1，但允许 WebSocket）                          */
+/* ------------------------------------------------------------------ */
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const WS_MAX_MESSAGE = 64 * 1024 * 1024;
+
+function wsEncodeFrame(opcode, payload = Buffer.alloc(0)) {
+	const len = payload.length;
+	let header;
+	if (len < 126) {
+		header = Buffer.alloc(2);
+		header[1] = len;
+	}
+	else if (len < 65536) {
+		header = Buffer.alloc(4);
+		header[1] = 126;
+		header.writeUInt16BE(len, 2);
+	}
+	else {
+		header = Buffer.alloc(10);
+		header[1] = 127;
+		header.writeBigUInt64BE(BigInt(len), 2);
+	}
+	header[0] = 0x80 | opcode;
+	return Buffer.concat([header, payload]);
+}
+
+function wsFakeRequest(method, url, headers, body, host) {
+	const stream = Readable.from(body ? [Buffer.from(body, 'utf8')] : []);
+	stream.method = method;
+	stream.url = url;
+	stream.headers = { ...headers, host };
+	return stream;
+}
+
+function wsFakeResponse(req, finish) {
+	let ended = false;
+	return {
+		req,
+		headersSent: false,
+		statusCode: 200,
+		_headers: {},
+		writeHead(status, headers) {
+			this.statusCode = status;
+			this._headers = headers || {};
+			this.headersSent = true;
+			return this;
+		},
+		end(body) {
+			if (ended) {
+				return;
+			}
+			ended = true;
+			this.headersSent = true;
+			const text = body === undefined || body === null ? '' : String(body);
+			finish({ status: this.statusCode || 200, headers: this._headers || {}, body: text });
+		},
+	};
+}
+
+function attachWsConnection(socket, req, head) {
+	const origin = String(req.headers.origin || '');
+	const host = String(req.headers.host || '');
+	let buffer = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+	let fragments = [];
+	let fragmentOpcode = 0;
+
+	const sendFrame = (opcode, payload) => {
+		try {
+			socket.write(wsEncodeFrame(opcode, payload));
+		}
+		catch { /* socket closed */ }
+	};
+	const sendJson = payload => sendFrame(0x1, Buffer.from(JSON.stringify(payload), 'utf8'));
+
+	const handleMessage = (text) => {
+		let message;
+		try {
+			message = JSON.parse(text);
+		}
+		catch {
+			sendJson({ id: null, status: 400, headers: {}, body: JSON.stringify({ ok: false, error: { code: 'BAD_JSON', message: '请求体不是合法的 JSON' } }) });
+			return;
+		}
+		const id = message && message.id !== undefined ? message.id : null;
+		if (!message || typeof message.path !== 'string' || typeof message.method !== 'string') {
+			sendJson({ id, status: 400, headers: {}, body: JSON.stringify({ ok: false, error: { code: 'BAD_REQUEST', message: 'invalid ws rpc message' } }) });
+			return;
+		}
+		const headers = {};
+		for (const [key, value] of Object.entries(message.headers || {})) {
+			headers[String(key).toLowerCase()] = String(value);
+		}
+		headers.host = host || headers.host || `127.0.0.1:${listenPort}`;
+		// 以 WebSocket 握手的真实 Origin 为准，忽略消息里自报的 origin
+		if (origin) {
+			headers.origin = origin;
+		}
+		const body = typeof message.body === 'string' ? message.body : (message.body === undefined || message.body === null ? '' : String(message.body));
+		const fakeReq = wsFakeRequest(String(message.method).toUpperCase(), message.path, headers, body, headers.host);
+		let done = false;
+		const finish = (out) => {
+			if (done) {
+				return;
+			}
+			done = true;
+			sendJson({ id, ...out });
+		};
+		const fakeRes = wsFakeResponse(fakeReq, finish);
+		handleRequest(fakeReq, fakeRes).catch((error) => {
+			log('error', `ws request ${fakeReq.method} ${fakeReq.url} failed`, String(error?.stack || error));
+			if (!fakeRes.headersSent) {
+				finish({ status: 500, headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify({ ok: false, error: { code: 'INTERNAL', message: '服务内部错误' } }) });
+			}
+			else {
+				finish({ status: fakeRes.statusCode || 200, headers: fakeRes._headers || {}, body: '' });
+			}
+		});
+	};
+
+	const processBuffer = () => {
+		for (;;) {
+			if (buffer.length < 2) {
+				return;
+			}
+			const b0 = buffer[0];
+			const b1 = buffer[1];
+			const fin = (b0 & 0x80) !== 0;
+			const opcode = b0 & 0x0F;
+			const masked = (b1 & 0x80) !== 0;
+			let len = b1 & 0x7F;
+			let offset = 2;
+			if (len === 126) {
+				if (buffer.length < 4) {
+					return;
+				}
+				len = buffer.readUInt16BE(2);
+				offset = 4;
+			}
+			else if (len === 127) {
+				if (buffer.length < 10) {
+					return;
+				}
+				const big = buffer.readBigUInt64BE(2);
+				if (big > BigInt(WS_MAX_MESSAGE)) {
+					socket.destroy();
+					return;
+				}
+				len = Number(big);
+				offset = 10;
+			}
+			if (len > WS_MAX_MESSAGE) {
+				socket.destroy();
+				return;
+			}
+			let mask = null;
+			if (masked) {
+				if (buffer.length < offset + 4) {
+					return;
+				}
+				mask = buffer.subarray(offset, offset + 4);
+				offset += 4;
+			}
+			if (buffer.length < offset + len) {
+				return;
+			}
+			const payload = Buffer.from(buffer.subarray(offset, offset + len));
+			if (mask) {
+				for (let i = 0; i < payload.length; i++) {
+					payload[i] ^= mask[i % 4];
+				}
+			}
+			buffer = buffer.subarray(offset + len);
+			if (opcode === 0x8) {
+				sendFrame(0x8, Buffer.alloc(0));
+				socket.end();
+				return;
+			}
+			if (opcode === 0x9) {
+				sendFrame(0xA, payload);
+				continue;
+			}
+			if (opcode === 0xA) {
+				continue;
+			}
+			if (opcode === 0x1 || opcode === 0x2) {
+				if (fin) {
+					handleMessage(payload.toString('utf8'));
+				}
+				else {
+					fragmentOpcode = opcode;
+					fragments = [payload];
+				}
+				continue;
+			}
+			if (opcode === 0x0 && fragmentOpcode) {
+				fragments.push(payload);
+				if (fin) {
+					const full = Buffer.concat(fragments);
+					const op = fragmentOpcode;
+					fragments = [];
+					fragmentOpcode = 0;
+					if (op === 0x1 || op === 0x2) {
+						handleMessage(full.toString('utf8'));
+					}
+				}
+			}
+		}
+	};
+
+	socket.on('data', (chunk) => {
+		buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
+		processBuffer();
+	});
+	socket.on('error', () => { /* 客户端断开 */ });
+	socket.on('close', () => { /* cleanup */ });
+	processBuffer();
+}
+
+function handleUpgrade(req, socket, head) {
+	const reject = (status, text) => {
+		try {
+			socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+		}
+		catch { /* ignore */ }
+		socket.destroy();
+	};
+	try {
+		const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
+		if (url.pathname !== '/ws') {
+			reject(404, 'Not Found');
+			return;
+		}
+		if (config.host === '127.0.0.1' || config.host === 'localhost') {
+			const host = String(req.headers.host || '').toLowerCase();
+			if (host !== `127.0.0.1:${listenPort}` && host !== `localhost:${listenPort}` && host !== `[::1]:${listenPort}`) {
+				reject(403, 'Forbidden');
+				return;
+			}
+		}
+		const origin = String(req.headers.origin || '');
+		if (origin && !originAllowed(origin)) {
+			reject(403, 'Forbidden');
+			return;
+		}
+		const key = req.headers['sec-websocket-key'];
+		if (!key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
+			reject(400, 'Bad Request');
+			return;
+		}
+		const accept = crypto.createHash('sha1').update(`${key}${WS_GUID}`).digest('base64');
+		socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+		attachWsConnection(socket, req, head);
+	}
+	catch {
+		socket.destroy();
+	}
+}
+
+/* ------------------------------------------------------------------ */
 /* stdio MCP 模式                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -1743,6 +2005,7 @@ async function main() {
 	server.keepAliveTimeout = 65000;
 	server.headersTimeout = 66000;
 	server.requestTimeout = 0;
+	server.on('upgrade', handleUpgrade);
 	listenPort = await listenWithFallback(server);
 	const endpoint = { service: SERVICE, version: VERSION, protocol: PROTOCOL, host: config.host, port: listenPort, pid: process.pid, startedAt: new Date().toISOString() };
 	for (const dir of [APP_DIR, PKG_DIR]) {

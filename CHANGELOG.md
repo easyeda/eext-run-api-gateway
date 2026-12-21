@@ -1,3 +1,25 @@
+# 2.0.1 - 2026.12.21
+
+## 中文
+
+1. 新增 WebSocket 回退通道：在 JLCONE 等内嵌 Chromium 中网页版无法用 fetch/XHR 访问 127.0.0.1 时，扩展自动改走桥接服务的 ws://127.0.0.1:<port>/ws；Agent 侧 MCP 配置不变
+2. 修复 3.x 浏览器版 add_wires 单次批量写线导致掉线（单次最多 4 段，超出写入前提示分批）
+3. 修复 3.x 浏览器版 set_designator 移动位号文字 y 坐标符号反转（自动回读校验并纠正），4.1 桌面版保持正常
+4. 3.x 拒绝直接创建到工程库（返回 UNSUPPORTED_IN_VERSION，提示改用个人库/团队库或 4.1 桌面客户端）
+5. 修复 zoom_to_region 参数顺序（left/right/top/bottom）与坐标归一化
+6. 修复浏览器版 sys_* 不存在类/方法的错误码归类（CLASS_NOT_FOUND / METHOD_NOT_FOUND）
+7. 修复 4.1.128 工程库读写与搜索相关问题
+
+## English
+
+1. Added a WebSocket fallback transport: when the browser edition inside embedded Chromium (such as JLCONE) cannot reach 127.0.0.1 via fetch/XHR, the extension automatically switches to the bridge's ws://127.0.0.1:<port>/ws RPC endpoint; the agent-side MCP setup is unchanged.
+2. Fixed add_wires dropping the connection on EDA 3.x browser editions (batches are limited to 4 wires per call with a clear split hint).
+3. Fixed the inverted y sign when moving designator text with set_designator on EDA 3.x browser editions (verified by readback and corrected automatically); 4.1 desktop is unaffected.
+4. EDA 3.x now rejects creating entries directly in the project library (UNSUPPORTED_IN_VERSION; use a personal / team library or the 4.1 desktop client).
+5. Fixed zoom_to_region parameter order (left/right/top/bottom) and coordinate normalization.
+6. Fixed error codes for missing sys_* classes/methods in the browser edition (CLASS_NOT_FOUND / METHOD_NOT_FOUND).
+7. Fixed project-library read/write and search issues on EDA 4.1.128.
+
 # 2.0.0 - 2026.12.15
 
 ## 中文

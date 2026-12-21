@@ -3,7 +3,7 @@
 	"uuid": "bded3619ce6a4e60a35c7f4a84739702",
 	"displayName": "Run API Gateway",
 	"description": "Bridge JLCEDA Pro (EasyEDA Pro) to local AI agents (Codex, Claude Code, Trae, WorkBuddy, ...) over MCP; the agent operates the current project directly.",
-	"version": "2.0.0",
+	"version": "2.0.1",
 	"publisher": "EasyEDA",
 	"engines": {
 		"eda": "^3.2.210"

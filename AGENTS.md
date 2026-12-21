@@ -65,6 +65,8 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 → 若 `autoPair: false`：才使用 6 位配对码
 → 校验 `PROTOCOL` → 心跳 10s、任务长轮询 20s。
 
+**WebSocket 回退**：浏览器版（如 JLCONE 客户端内嵌的 EasyEDA Pro）里公网页面到 `127.0.0.1` 的 fetch/XHR 会被 Chromium 的 PNA/CORS 拦截；扩展会自动改用桥接服务的 `ws://127.0.0.1:<port>/ws` RPC 端点（同一套路由、Bearer 令牌、Host/Origin 校验与 autoPair，支持并发与长轮询）。Agent 侧仍是 MCP（`/mcp` 或 `--mcp-stdio`），不受影响；桌面客户端与普通浏览器仍优先走 HTTP。
+
 **后台运行时**：不随扩展启动自动连接。用户点菜单（`openPanel` / `openSettings`）时才调用
 `ensureRuntime()` 启动 [runtime.ts](src/core/runtime.ts)，使用 [host.ts](src/core/host.ts) 的
 `createEntryHost(eda)`（入口作用域的 `eda` + `sys_Timer`）。
