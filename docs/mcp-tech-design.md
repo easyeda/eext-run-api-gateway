@@ -135,6 +135,13 @@
   原理图侧 `add_net_flag`、`move_components`、`set_designator`、`delete_primitives`、`set_page_size` 在 3.2 r6 实测可用。
 - 其余尚未测量的接口一旦在真机验收中出现挂起，按同一约定加入清单，不要只加超时。
 
+### 2.9 传输层与 WebSocket 回退
+
+- Agent ↔ 桥接：MCP Streamable HTTP（`POST /mcp` + Bearer 令牌）或 `--mcp-stdio` 转发，不因扩展传输方式变化。
+- 扩展 ↔ 桥接：默认走 `sys_ClientUrl.request` HTTP；在 JLCONE 等内嵌 Chromium 中，公网页面（`https://pro.easyeda.com`）到 `127.0.0.1` 的 fetch/XHR 会被 PNA/CORS 拦截（`Request had no target IP address space`），扩展检测到 HTTP 不通后改用桥接的 `ws://127.0.0.1:<port>/ws` RPC 通道；WS 成功后记住 `wsBase`，后续健康检查、配对、心跳、任务长轮询都只走 WS，不再发起 HTTP。
+- 桥接 WS 端点复用同一套 `handleRequest` 路由、Bearer 令牌、Host/Origin 校验与 autoPair；以 WebSocket 握手 Origin 为准，忽略消息内自报的 origin；支持并发请求与 20s 长轮询。
+- 扩展入口在 `with (sandbox)` 中执行，取 WebSocket 构造器时依次尝试作用域标识符、`window`、`globalThis` 与 `new Function("return this")()`，并避免依赖 `URL` 构造器。
+
 ## 3. 工具设计
 
 ### 3.1 `eda_context`

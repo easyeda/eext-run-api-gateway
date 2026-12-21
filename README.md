@@ -8,7 +8,7 @@
 
 **V2.x 和 V1.x 版本的区别**：
 
-1. V2 是重写的版本，使用 mcp/http 进行桥接，V1 使用 websocket。
+1. V2 是重写的版本：Agent 侧统一使用 MCP（HTTP 或 stdio 转发）；扩展与桥接默认 HTTP，内嵌浏览器（如 嘉立创下单小助手）无法访问本地 HTTP 时自动回退 WebSocket；V1 的 Agent 侧直接走 WebSocket。
 2. V2 解决了 V1 容易连接不上的问题。
 3. V2 自带 SKILL，无需单独安装 “easyeda-api” SKILL
 4. V2 需要手动启动和手动关闭。
@@ -109,7 +109,7 @@ Agent 会按 `AGENT-SETUP.md` 完成：复制服务、安装 `easyeda-gateway` �
 
 | 现象 | 怎么办 |
 |---|---|
-| 设置页说「未检测到本地服务」 | 服务窗口没开；扩展没开「外部交互」；或端口不在 49800–49809 |
+| 设置页说「未检测到本地服务」 | 服务窗口没开；扩展没开「外部交互」；或端口不在 49800–49809。JLCONE 等内嵌浏览器会自动尝试 WebSocket 回退；仍失败时查看面板/控制台里的 `[easyeda-gateway]` 日志 |
 | 之前装过 easyeda-api / 旧版扩展 | 移除或禁用旧版 `easyeda-api` 技能，避免它继续走 49620–49629 的 WebSocket 桥接 |
 | 配对码总是错 | 只有 `autoPair: false` 时才需要配对码；配对码 10 分钟换一次，用窗口里最新显示的 |
 | AI 说 `EDA_NOT_CONNECTED` | **EDA 扩展未连接桥接服务**；本地服务没运行、面板被关闭或连接断开，点菜单重新打开桥接 |
@@ -220,6 +220,8 @@ API 索引通常不需要手动维护：运行时启动后会比较当前 EDA �
 - `eda_context.eda.capabilities.systemApi` 为 `false`；
 - 不可用接口返回 `API_UNAVAILABLE_IN_BROWSER`；
 - 需要文件时 `eda_export` 直接返回 base64（超 256KB 走 blobs 文件），由 Agent 自己写盘。
+- 浏览器版（包括 JLCONE 客户端内嵌的 EasyEDA Pro）若页面到 `127.0.0.1` 的 HTTP 请求被 Chromium 本地网络策略拦截，扩展会自动回退到桥接服务的 `ws://127.0.0.1:<端口>/ws`（同一套鉴权与配对）；Agent 的 MCP 配置无需改动，桌面客户端和普通浏览器仍优先 HTTP。
+- EDA 3.x 浏览器版有平台限制：DRC、未布线、层叠读写、3D 预览、`render_page`、PDF 导出、下单、关闭文档、`commit_command_group` 等返回 `UNSUPPORTED_IN_BROWSER` / `EXPORT_PDF_UNSUPPORTED_BROWSER`；`add_wires` 单次最多 4 段；不支持直接创建工程库条目（返回 `UNSUPPORTED_IN_VERSION`）；请改用桌面客户端或 4.x。
 
 ## 安全边界
 

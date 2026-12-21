@@ -40,13 +40,39 @@ interface BridgeResponse {
 }
 
 function getWebSocketCtor(): typeof WebSocket | null {
+	// 扩展入口在 with(sandbox) 作用域中执行，sandbox 的 globalThis 可能不是页面 window；
+	// 先按作用域解析 WebSocket 标识符，再回退到 globalThis / window / self
 	try {
-		const ctor = (globalThis as any).WebSocket || (globalThis as any).window?.WebSocket;
-		return typeof ctor === 'function' ? ctor as typeof WebSocket : null;
+		if (typeof WebSocket === 'function') {
+			return WebSocket;
+		}
 	}
-	catch {
-		return null;
+	catch { /* ignore */ }
+	try {
+		if (typeof window !== 'undefined' && typeof window.WebSocket === 'function') {
+			return window.WebSocket;
+		}
 	}
+	catch { /* ignore */ }
+	try {
+		const g = globalThis as any;
+		const ctor = g.WebSocket || g.window?.WebSocket || g.self?.WebSocket;
+		if (typeof ctor === 'function') {
+			return ctor as typeof WebSocket;
+		}
+	}
+	catch { /* ignore */ }
+	try {
+		// sandbox 可能用受限对象遮蔽 window / globalThis / WebSocket；通过 Function 取真实全局对象
+		// eslint-disable-next-line no-new-func
+		const realGlobal = new Function('return this')() as any;
+		const ctor = realGlobal?.WebSocket || realGlobal?.window?.WebSocket;
+		if (typeof ctor === 'function') {
+			return ctor as typeof WebSocket;
+		}
+	}
+	catch { /* ignore */ }
+	return null;
 }
 
 function isLocalBridgeUrl(url: string): boolean {
@@ -249,26 +275,21 @@ export class BridgeClient {
 	}
 
 	private async wsResponse(url: string, method: string, data: string | undefined, headers: Record<string, string>, timeout: number): Promise<BridgeResponse> {
-		const parsed = new URL(url);
-		const base = `${parsed.protocol}//${parsed.host}`;
+		// 不依赖 URL 构造器（sandbox 里可能不可用）：直接拆出 base 与 path
+		const match = /^(https?:\/\/[^/]+)(\/.*)?$/i.exec(url);
+		const base = match ? match[1] : url.replace(/\/$/, '');
+		const path = match && match[2] ? match[2] : '/';
 		if (!this.ws || this.wsBase !== base) {
 			this.ws?.close();
 			this.ws = new WsConnection(this.host, `${base.replace(/^http/i, 'ws')}/ws`);
 			this.wsBase = base;
 		}
-		const result = await this.ws.call(method, `${parsed.pathname}${parsed.search}`, data, headers, timeout);
+		const result = await this.ws.call(method, path, data, headers, timeout);
 		return new WsResponse(result);
 	}
 
 	private canUseWs(url: string): boolean {
-		let browser = false;
-		try {
-			browser = !this.host.eda.sys_Environment?.isClient?.();
-		}
-		catch {
-			browser = false;
-		}
-		return browser && !!getWebSocketCtor() && isLocalBridgeUrl(url);
+		return !!getWebSocketCtor() && isLocalBridgeUrl(url);
 	}
 
 	private async send(url: string, method: string, data: string | undefined, headers: Record<string, string>, timeout: number): Promise<BridgeResponse> {
@@ -276,25 +297,29 @@ export class BridgeClient {
 			try {
 				return await this.wsResponse(url, method, data, headers, timeout);
 			}
-			catch (error) {
-				const wrapped = this.wrap(error);
-				if (wrapped.code === 'PERMISSION_DENIED' || !this.canUseWs(url)) {
-					throw error;
-				}
+			catch {
 				// WebSocket 断开（桥接重启等）：重建一次连接
 				this.resetWs();
 				return await this.wsResponse(url, method, data, headers, timeout);
 			}
 		}
 		try {
-			return await this.withTimeout(this.httpResponse(url, method, data, headers), timeout);
+			const res = await this.withTimeout(this.httpResponse(url, method, data, headers), timeout);
+			if (res.status === 0 && this.canUseWs(url)) {
+				try {
+					return await this.wsResponse(url, method, data, headers, timeout);
+				}
+				catch {
+					this.resetWs();
+				}
+			}
+			return res;
 		}
 		catch (error) {
-			const wrapped = this.wrap(error);
-			if (wrapped.code === 'PERMISSION_DENIED' || !this.canUseWs(url)) {
+			if (!this.canUseWs(url)) {
 				throw error;
 			}
-			// 浏览器版本地网络被 PNA/CORS 拦截时改走 WebSocket RPC
+			// HTTP 不通（浏览器本地网络被 PNA/CORS 拦截等）时改用 WebSocket RPC
 			try {
 				return await this.wsResponse(url, method, data, headers, timeout);
 			}
@@ -434,52 +459,59 @@ export class BridgeClient {
 		return json.data as T;
 	}
 
+	private async tryWsHealth(url: string, timeout: number, parse: (json: any) => Health | null): Promise<Health | null> {
+		if (!this.canUseWs(url)) {
+			console.error('[easyeda-gateway] health WS fallback unavailable', `wsCtor=${!!getWebSocketCtor()}`, `isLocal=${isLocalBridgeUrl(url)}`);
+			return null;
+		}
+		try {
+			const res = await this.wsResponse(url, 'GET', undefined, {}, timeout);
+			if (!res.ok) {
+				console.error('[easyeda-gateway] health WS status', res.status);
+				this.resetWs();
+				return null;
+			}
+			const health = parse(await res.json());
+			if (!health) {
+				console.error('[easyeda-gateway] health WS returned non-gateway payload');
+				this.resetWs();
+			}
+			return health;
+		}
+		catch (error) {
+			console.error('[easyeda-gateway] health WS failed', String((error as any)?.message || error));
+			this.resetWs();
+			return null;
+		}
+	}
+
 	/** 免令牌健康检查；不是本服务或不可达时返回 null */
 	async health(base: string, timeout = 1500): Promise<Health | null> {
 		const url = `${base}/v1/health`;
 		const parse = (json: any): Health | null => json?.ok && json.data?.service === SERVICE ? json.data as Health : null;
 		if (this.wsBase === base) {
-			try {
-				const res = await this.wsResponse(url, 'GET', undefined, {}, timeout);
-				if (res.ok) {
-					const health = parse(await res.json());
-					if (health) {
-						return health;
-					}
-				}
+			const viaWs = await this.tryWsHealth(url, timeout, parse);
+			if (viaWs) {
+				return viaWs;
 			}
-			catch { /* 下面重试 HTTP / 重建 WS */ }
-			this.resetWs();
 		}
 		try {
 			const res = await this.withTimeout(this.httpResponse(url, 'GET'), timeout);
-			if (!res.ok) {
-				return null;
+			if (res.ok) {
+				const health = parse(await res.json());
+				if (health) {
+					return health;
+				}
 			}
-			return parse(await res.json());
+			else {
+				console.error('[easyeda-gateway] health HTTP status', res.status);
+			}
 		}
 		catch (error) {
 			const wrapped = this.wrap(error);
-			if (wrapped.code === 'PERMISSION_DENIED' || !this.canUseWs(url)) {
-				return null;
-			}
-			try {
-				const res = await this.wsResponse(url, 'GET', undefined, {}, timeout);
-				if (!res.ok) {
-					this.resetWs();
-					return null;
-				}
-				const health = parse(await res.json());
-				if (!health) {
-					this.resetWs();
-				}
-				return health;
-			}
-			catch {
-				this.resetWs();
-				return null;
-			}
+			console.error('[easyeda-gateway] health HTTP failed, trying WebSocket:', wrapped.code, wrapped.message);
 		}
+		return await this.tryWsHealth(url, timeout, parse);
 	}
 
 	async pair(code: string, clientInfo: Record<string, unknown>): Promise<{ token: string; bridgeId: string; name: string }> {

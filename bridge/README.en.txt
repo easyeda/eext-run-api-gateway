@@ -37,6 +37,9 @@ Connection lifecycle
 - The EDA extension connects only after you open the panel from the menu;
 - Closing the status panel disconnects it (with a toast); closing settings does not disconnect;
 - Minimizing the status panel keeps the connection.
+- In an embedded browser (for example EasyEDA Pro inside the JLCONE client), the page may be blocked
+  from reaching 127.0.0.1 over HTTP by local-network policies; the extension then automatically uses
+  the same service at ws://127.0.0.1:<port>/ws. The agent MCP config stays unchanged.
 
 Two transports
 --------------

@@ -10,7 +10,7 @@ version, so reinstall and reconnect by following the guide below.
 
 **Differences between V2.x and V1.x**:
 
-1. V2 is a rewrite that bridges over MCP/HTTP; V1 used WebSocket.
+1. V2 is a rewrite: the agent side always uses MCP (HTTP or stdio relay); extension-to-bridge uses HTTP by default and automatically falls back to WebSocket when an embedded browser (such as JLCONE) blocks local HTTP; V1 used WebSocket on the agent side directly.
 2. V2 fixes the connection reliability issues in V1.
 3. V2 bundles the skill, so you no longer need to install the "easyeda-api" skill separately.
 4. In V2 the bridge must be started and stopped manually.
@@ -114,7 +114,7 @@ both enabled can send the agent down the wrong path. When upgrading:
 
 | Symptom | Fix |
 |---|---|
-| Settings says "local service not found" | Service window closed; external interaction disabled; port outside 49800-49809 |
+| Settings says "local service not found" | Service window closed; external interaction disabled; port outside 49800-49809. Embedded browsers such as JLCONE automatically try the WebSocket fallback; if it still fails, check the `[easyeda-gateway]` logs in the panel / console |
 | I previously installed easyeda-api / the old extension | Remove or disable the old `easyeda-api` skill so it stops using the 49620-49629 WebSocket bridge |
 | Pairing code always wrong | A code is only needed when `autoPair: false`; it rotates every 10 minutes, use the latest one |
 | AI gets `EDA_NOT_CONNECTED` | The **EDA extension is not connected to the bridge**; the service may be stopped, the panel closed, or the connection dropped. Reopen the bridge from the menu |
@@ -236,6 +236,15 @@ The browser edition has no desktop system APIs:
 - unavailable calls return `API_UNAVAILABLE_IN_BROWSER`;
 - for files, `eda_export` returns base64 directly (over 256KB goes to a blobs file) and the agent
   writes it with its own filesystem.
+- In the browser edition (including EasyEDA Pro embedded in the JLCONE client), if the page cannot
+  reach `127.0.0.1` over HTTP because of Chromium local-network policies, the extension automatically
+  falls back to the bridge service at `ws://127.0.0.1:<port>/ws` (same auth and pairing); the agent MCP
+  config stays unchanged, and the desktop client / normal browsers still prefer HTTP.
+- EDA 3.x browser editions have platform limits: DRC, unrouted check, stackup read/write, 3D preview,
+  `render_page`, PDF export, ordering, closing documents, `commit_command_group` and similar return
+  `UNSUPPORTED_IN_BROWSER` / `EXPORT_PDF_UNSUPPORTED_BROWSER`; `add_wires` is limited to 4 wires per
+  call; creating directly in the project library is rejected with `UNSUPPORTED_IN_VERSION`; use the
+  desktop client or 4.x instead.
 
 ## Security
 

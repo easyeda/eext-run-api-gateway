@@ -362,6 +362,7 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
 | 面板显示未连接、`/v1/health` 不通、服务窗口已退出 | 网关进程异常 | 重新运行 `node bridge.mjs` 或 `start-gateway.bat`，再让扩展重新连接 |
 | 面板仍显示「已连接」、health 正常，但工具 `TASK_TIMEOUT` / `EDA_NOT_CONNECTED`，或报 `undefined.forEach` 等扩展内部错误 | 扩展内部异常（如 `SCH_SelectControlUtil`） | 浏览器版刷新页面（F5）；桌面客户端重开 EDA 窗口 / 重启客户端。重启网关无效 |
 | 面板已连接，只有手动 HTTP 调用报 `EDA_NOT_CONNECTED` | 多半是手动调用混入了扩展通道头 | 去掉 `X-Client-Id` / `X-Lease-Id`，见 4.1 |
+| 内嵌浏览器（JLCONE 等）里页面 fetch 127.0.0.1 报 PNA/CORS，面板未连接 | 公网页面到本机 HTTP 被拦截 | 确认本地服务已启动并保持状态面板打开；扩展会自动回退到 `ws://127.0.0.1:<端口>/ws`，Agent 的 MCP 配置不变 |
 
 **新错误码处置**：
 
