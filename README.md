@@ -4,6 +4,9 @@
 
 让嘉立创EDA专业版（EasyEDA Pro）和你自己的 AI 工具连起来。你在 Trae、WorkBuddy、Codex、Claude Code 等 AI 里说人话，它就能读取和修改当前 EDA 工程。
 
+> [!IMPORTANT]
+> 如果使用的是嘉立创EDA客户端，建议使用最新版本客户端本地 CLI/MCP 方式桥接 Agent，避免使用本扩展；本地 CLI 桥接速度更快、更稳定，也更省 token。教程地址：https://prodocs.lceda.cn/cn/api/guide/cli.html
+
 此版本 V2 是 V1 的重大破坏性更新，运行的脚本和 SKILL 不兼容旧版，请重新按下面的教程安装和桥接。
 
 **V2.x 和 V1.x 版本的区别**：

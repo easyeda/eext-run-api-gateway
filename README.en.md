@@ -5,6 +5,11 @@ English | [中文描述](https://github.com/easyeda/eext-run-api-gateway/blob/ma
 Connect JLCEDA Pro (EasyEDA Pro) to your own AI tool. Chat in Trae, WorkBuddy, Codex, Claude Code,
 Cursor, or Claude Desktop, and let the AI read and edit the current EDA project.
 
+> [!IMPORTANT]
+> If you are using the JLCEDA Pro desktop client, use the latest client's built-in local CLI/MCP bridge
+> for your agent instead of this extension — local CLI bridging is faster, more stable, and uses
+> fewer tokens. Guide: https://prodocs.easyeda.com/en/api/guide/cli.html
+
 This V2 release is a major break update from V1. Its scripts and skill are not compatible with the old
 version, so reinstall and reconnect by following the guide below.
 
