@@ -1,3 +1,17 @@
+# 2.0.2 - 2026.12.22
+
+## 中文
+
+1. 新增 CLI 模式（不注册 MCP）：`node bridge.mjs status / tools / call <tool>`，适用于客户端不支持 MCP 或 IT 禁止 Agent 安装/注册 MCP 的场景；不修改 MCP 配置，`tools` / `call` 会自动在后台拉起桥接服务，支持 `--args-file`、`--timeout`、`--idempotency-key`、`--no-start`、`--raw`
+2. 设置页「接入 Agent」新增 CLI 模式卡片（提示词与命令示例）；AGENT-SETUP、AGENT-SKILL、README 补充 CLI 模式说明
+3. 移除浏览器版错误限制：`export_pdf` 正常导出（base64 / blobs），`copy_entry` 正常复制，`render_entry` 支持符号渲染（device 渲染符号优先、缺符号退回封装）
+
+## English
+
+1. Added CLI mode (no MCP registration): `node bridge.mjs status / tools / call <tool>` for clients that do not support MCP or when IT forbids installing/registering MCP servers; MCP config is untouched, `tools` / `call` start the bridge in the background automatically, with `--args-file`, `--timeout`, `--idempotency-key`, `--no-start`, and `--raw`
+2. Added a CLI mode card (prompt and example commands) to the settings page's Agent section; documented CLI mode in AGENT-SETUP, AGENT-SKILL, and the READMEs
+3. Removed incorrect browser-edition gates: `export_pdf` now exports normally (base64 / blobs), `copy_entry` works normally, and `render_entry` supports symbol rendering (devices prefer the symbol and fall back to the footprint when there is no symbol)
+
 # 2.0.1 - 2026.12.21
 
 ## 中文

@@ -15,10 +15,10 @@ version, so reinstall and reconnect by following the guide below.
 
 **Differences between V2.x and V1.x**:
 
-1. V2 is a rewrite: the agent side always uses MCP (HTTP or stdio relay); extension-to-bridge uses HTTP by default and automatically falls back to WebSocket when an embedded browser (such as JLCONE) blocks local HTTP; V1 used WebSocket on the agent side directly.
+1. V2 is a rewrite: the agent side always uses MCP (HTTP or stdio relay) by default, and also supports a CLI mode for clients that cannot install MCP; extension-to-bridge uses HTTP by default and automatically falls back to WebSocket when an embedded browser (such as JLCONE) blocks local HTTP; V1 used WebSocket on the agent side directly.
 2. V2 fixes the connection reliability issues in V1.
 3. V2 bundles the skill, so you no longer need to install the "easyeda-api" skill separately.
-4. In V2 the bridge must be started and stopped manually.
+4. V2 supports MCP (HTTP / stdio) and CLI modes; the bridge service can be started in the background by the agent, and is stopped with `stop.bat` / `stop.sh` (or by closing the `start-gateway.bat` window).
 
 > Ordinary users only need the first half. Architecture, manual configuration, and development
 > notes are in the second half.
@@ -84,6 +84,26 @@ if it returns the current project, you are done.
 
 If the AI cannot edit its own config, it will print the config and steps for you to paste.
 
+### Agents that cannot install MCP (CLI mode)
+
+If the client does not support MCP, or company IT forbids the agent from installing/registering MCP servers, use CLI mode: **no MCP registration and no MCP config changes** — the agent calls the same `eda_*` tools through local commands.
+
+1. In **Settings -> Agent**, copy the prompt from the "CLI mode (no MCP install)" card and send it to the agent; or ask it to read `<service folder>/AGENT-SETUP.md`.
+2. The agent only installs the `easyeda-gateway` skill and does not modify any MCP config.
+3. If no service is running, `tools` / `call` start the bridge in the background automatically; you can also run `start-gateway.bat` / `sh start-gateway.sh` manually.
+4. In JLCEDA Pro open **Run API Gateway -> Open Run API Gateway...** and keep the panel open or minimized.
+5. Verify:
+
+```shell
+node "<service folder>/bridge.mjs" status
+node "<service folder>/bridge.mjs" tools
+node "<service folder>/bridge.mjs" call eda_context '{}'
+```
+
+- For long JSON arguments, write them to a file: `node "<service folder>/bridge.mjs" call eda_project --args-file tmp/args.json`.
+- Node must be runnable on the machine; on Windows without Node, run `start-gateway.bat` once (it downloads a portable Node).
+- If the agent cannot run local commands at all, use manual HTTP calls to `/mcp` where allowed, or switch to an MCP-capable client.
+
 ### Only when the agent cannot do it automatically
 
 Then let the user step in:
@@ -127,7 +147,9 @@ both enabled can send the agent down the wrong path. When upgrading:
 | Agent cannot connect after moving the installed service folder | Stop and restart the service, then update the `bridge.mjs` path in the agent's MCP config |
 | Does WorkBuddy stdio need the bat first? | No; `--mcp-stdio` starts the background service automatically (`autoPair: true`). HTTP still needs the service running |
 | Saving fails in the browser edition | No `sys_FileSystem`; `eda_export` returns base64 directly — just have the agent write the file |
-| Not sure whether the AI supports MCP | Look for "MCP / MCP Servers / Connectors" in its settings |
+| Client does not support MCP / IT forbids installing MCP | Use the "CLI mode (no MCP install)" prompt in Settings; the agent leaves MCP config untouched and runs `node "<service folder>/bridge.mjs" call ...`; the service starts in the background automatically |
+| CLI says `node` is not found | On Windows run `start-gateway.bat` once to download portable Node, then use its absolute path (`%LOCALAPPDATA%\easyeda-gateway\node\v26.14.0\node.exe`); on macOS / Linux install Node 20+ |
+| Not sure whether the AI supports MCP | Look for "MCP / MCP Servers / Connectors" in its settings; if there is none, use CLI mode |
 
 ---
 
@@ -157,6 +179,19 @@ GUI agent (Trae / WorkBuddy / Codex GUI ...)      CLI agent (Codex CLI / Claude 
 - The extension stores no model keys.
 
 ## Manual connection
+
+**CLI mode** (for agents that cannot register MCP; recommended):
+
+```shell
+node "<service folder>/bridge.mjs" status
+node "<service folder>/bridge.mjs" tools
+node "<service folder>/bridge.mjs" call eda_context '{}'
+node "<service folder>/bridge.mjs" call eda_project --args-file tmp/args.json
+```
+
+- No `mcpServers` config is needed; `tools` / `call` start the service in the background automatically (`--no-start` disables this).
+- Exit codes: `0` success, `1` tool error, `2` connection / argument error; `--raw` prints the raw JSON-RPC response.
+- Port and token are read automatically from `%LOCALAPPDATA%\easyeda-gateway` (macOS / Linux: `~/.config/easyeda-gateway`).
 
 **HTTP MCP** (Trae, Codex, Cursor, VS Code, ...):
 

@@ -105,9 +105,10 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 action 命名统一 `动词_名词`（如 `get_snapshot` / `add_pour` / `route_tracks` / `export_bom` / `order_pcb`）。
 `initialize` 返回 `instructions`，工具定义带 `annotations`（读写提示）。
 
-**Agent 接入**：桥接不启动 Agent。两种方式：
+**Agent 接入**：桥接不启动 Agent。三种方式：
 - HTTP MCP：`http://127.0.0.1:<port>/mcp` + `Authorization: Bearer <agentToken>`；
-- stdio 转发：`node bridge.mjs --mcp-stdio`，读取 `endpoint.json` 的真实端口，把 JSON-RPC 转发给主服务。
+- stdio 转发：`node bridge.mjs --mcp-stdio`，读取 `endpoint.json` 的真实端口，把 JSON-RPC 转发给主服务；
+- CLI 模式（客户端不支持 MCP / IT 禁止 Agent 安装或注册 MCP 时）：`node bridge.mjs status` / `tools` / `call <tool> [--args '<json>' | --args-file <path>]`，内部同样调用本地 `/mcp`，不修改 MCP 配置；`tools` / `call` 通过 `ensureService()` 自动在后台拉起服务（`--no-start` 关闭），退出码 `0` 成功 / `1` 工具错误 / `2` 连接或参数错误。设置页「接入 Agent」提供 CLI 模式提示词与命令示例。
 客户端名称取 User-Agent 已知产品名 > MCP `initialize` 的 `clientInfo.name` > `X-Bridge-Client` 头（stdio 转发器会把 clientInfo.name 回填到该头），
 只用于日志，不参与权限判断，也不在状态面板展示；已知产品名名单在 `config.json` 的 `agentNames`（小写子串匹配，用户配置整表替换默认值）。
 `GET /v1/mcp/config` 给设置面板返回 URL / token / stdio 命令。

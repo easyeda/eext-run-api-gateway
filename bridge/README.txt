@@ -39,6 +39,14 @@ Agent 客户端自己控制。
 
 两种接入方式
 ------------
+CLI（客户端不支持 MCP 或 IT 禁止 Agent 安装/注册 MCP 时用；不修改 MCP 配置）：
+  node "<服务目录>/bridge.mjs" status
+  node "<服务目录>/bridge.mjs" tools
+  node "<服务目录>/bridge.mjs" call eda_context '{}'
+  node "<服务目录>/bridge.mjs" call eda_project --args-file args.json
+  - tools / call 在服务未运行时会自动在后台拉起服务（--no-start 可关闭）；
+  - 退出码：0 成功、1 工具错误、2 连接/参数错误。
+
 HTTP：
   URL:    http://127.0.0.1:<端口>/mcp
   Header: Authorization: Bearer <token>
@@ -72,6 +80,7 @@ easyeda-api 后续更新会移除旧版 Run API Gateway 的说明和脚本，并
 ----
 --port <端口>    指定监听端口（默认在 49800–49809 里自动选）
 --host <地址>    指定监听地址（默认 127.0.0.1；非本机地址需要 config.json 里 allowRemote=true）
+--no-start       CLI 模式：服务未运行时不要自动在后台拉起
 
 文件
 ----

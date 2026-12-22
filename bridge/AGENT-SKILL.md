@@ -5,8 +5,9 @@ description: >-
   保存或导出文件。13 个工具：eda_project / eda_library / eda_pcb / eda_schematic / eda_check /
   eda_export / eda_view / eda_order 等**语义工具内部已做版本探测与 v3.2 降级**，直接调用即可；
   只有兜底的 eda_call / eda_script 才要求先查 API。
-  必须把 Run API Gateway 注册为客户端常驻 MCP 服务，让 eda_* 成为可直接调用的原生工具，
-  不要每次任务临时唤起。
+  优先把 Run API Gateway 注册为客户端常驻 MCP 服务，让 eda_* 成为可直接调用的原生工具；
+  如果客户端不支持 MCP，或 IT 禁止 Agent 安装/注册 MCP，则使用 CLI 模式
+  （node <服务目录>/bridge.mjs status / tools / call），不要修改 MCP 配置。
   用于用户说「打开嘉立创EDA」「连接立创EDA」「打开EasyEDA」「桥接EDA」，或要求操作
   EasyEDA / 嘉立创EDA 的原理图、PCB、封装、工程时。
 ---
@@ -15,7 +16,7 @@ description: >-
 
 > **开工前先读 1.1：API 与 EDA 版本强相关。语义工具内部处理了版本差异，不要绕过它们手动拼底层 API。**
 
-用 MCP 操作嘉立创EDA专业版。先确保 `eda_*` 工具已注册，再按「标准工作循环」执行。
+用 MCP 或 CLI 模式操作嘉立创EDA专业版。先确认接入方式（MCP 工具或 CLI 命令）可用，再按「标准工作循环」执行。
 
 ## 0. 唤起与连接
 
@@ -23,7 +24,7 @@ description: >-
 
 1. 调用 `eda_context`，确认 runtime（desktop / browser）、EDA 版本和连接状态。
 2. 如果返回 `EDA_NOT_CONNECTED`（EDA 扩展未连到桥接服务）或连接失败：
-   - 先确认 `eda_*` 已注册为 MCP 工具；
+   - 先确认接入方式可用（`eda_*` 已注册为 MCP 工具，或 CLI 模式可用）；
    - **先看扩展状态面板**：显示「已连接」时不要刷新页面、重启网关或让用户重连，
      按 4.2 检查手动 HTTP 调用是否混入了扩展通道头；
    - 只有面板确实显示未连接时，才让用户点顶部菜单 **Run API Gateway → 开启桥接...**
@@ -32,9 +33,10 @@ description: >-
 3. 不要使用旧版 `easyeda-api` 技能的 WebSocket 桥接（49620-49629）或 `/execute`。
    如果用户同时安装了 `easyeda-api`，先询问是否移除或禁用。
 
-## 1. 前置：注册并保持 MCP 工具
+## 1. 前置：接入方式（MCP 或 CLI）
 
-`eda_*` 是 MCP 工具，不是本机命令，也不是临时函数。必须写入客户端持久的 `mcpServers`：
+`eda_*` 是 Run API Gateway 的工具。**优先写入客户端持久的 `mcpServers`**，让 `eda_*` 成为可直接调用的原生工具；
+如果客户端不支持 MCP，或 IT 禁止 Agent 安装/注册 MCP，则使用下面的 **CLI 模式**，不要修改任何 MCP 配置。
 
 `eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、`eda_script`、
 `eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`
@@ -84,9 +86,28 @@ Header:     Authorization: Bearer <token>
 - 客户端支持工具白名单 / 自动批准时，把 `eda_*` 加入；**eda_order 是外部动作，务必让它走你客户端的写确认**。
 - 客户端不能持久保存 MCP 配置：告诉用户如何添加，不要每次任务临时拼调用。
 
+**CLI 模式（客户端不支持 MCP 或 IT 禁止注册 MCP 时使用）**
+
+不安装、不注册 MCP server，也不修改 MCP 配置；用本地命令调用同一套工具：
+
+```text
+node "<服务目录>/bridge.mjs" status
+node "<服务目录>/bridge.mjs" tools
+node "<服务目录>/bridge.mjs" call eda_context '{}'
+node "<服务目录>/bridge.mjs" call eda_project --args-file tmp/args.json
+```
+
+- 服务未运行时，`tools` / `call` 会自动在后台拉起桥接服务（`--no-start` 可关闭自动拉起）；`status` 不会自动启动。
+- 参数 JSON 较长时写入临时文件用 `--args-file`，避免 Windows / PowerShell 引号转义问题；也可用 `--args -` 从 stdin 读取。
+- 每次调用自动生成唯一 `idempotencyKey`；需要重试同一操作时用 `--idempotency-key <key>` 复用。
+- 默认等待长任务 620s，可用 `--timeout <ms>` 调整；退出码 `0` 成功、`1` 工具返回错误、`2` 连接/参数错误。
+- `call` 的 stdout 直接是工具结果 JSON；把本技能中的 `eda_*` 调用映射为 `call <tool> --args-file <json>` 即可。
+- 如果用户还没打开 EDA 面板，提醒用户点顶部菜单 **Run API Gateway → 开启桥接...**（或「设置...」），并保持面板打开或最小化。
+- 只有连 CLI 都无法执行（例如 Agent 不能运行本地命令）时，才用下面的手动 HTTP 调用。
+
 **兜底：手动 HTTP 调用（非首选）**
 
-只有客户端确实无法注册 MCP 工具时才用：
+只有客户端确实无法注册 MCP 工具、也无法运行 CLI 命令时才用：
 
 1. 从 `endpoint.json` 取端口，从 `tokens.json` 取 `agent` 令牌。
 2. `POST http://127.0.0.1:<port>/mcp`，Header 只带：

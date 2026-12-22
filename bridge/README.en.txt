@@ -43,6 +43,14 @@ Connection lifecycle
 
 Two transports
 --------------
+CLI (for agents that cannot register MCP, or when IT forbids installing MCP; no MCP config changes):
+  node "<service folder>/bridge.mjs" status
+  node "<service folder>/bridge.mjs" tools
+  node "<service folder>/bridge.mjs" call eda_context '{}'
+  node "<service folder>/bridge.mjs" call eda_project --args-file args.json
+  - tools / call start the service in the background when it is not running (--no-start disables this);
+  - exit codes: 0 success, 1 tool error, 2 connection / argument error.
+
 HTTP:
   URL:    http://127.0.0.1:<port>/mcp
   Header: Authorization: Bearer <token>
@@ -78,6 +86,7 @@ Options
 -------
 --port <port>     listen on this port (by default a free port in 49800-49809 is picked)
 --host <addr>     listen address (default 127.0.0.1; a non-loopback address requires allowRemote=true)
+--no-start        CLI mode: do not start the bridge in the background when it is not running
 
 Files
 -----

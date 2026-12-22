@@ -21,20 +21,27 @@
    - 客户端支持 `command` / `args` → 用 stdio；
    - 支持 `url` / `headers` → 用 HTTP；
    - 两者都支持 → 优先 HTTP；
-   - 两者都不支持 → 告诉用户该客户端不是 MCP 客户端。
-   将选中的配置写入客户端的**持久** `mcpServers`，键名使用 `easyeda-gateway`。
+   - **客户端不支持 MCP，或 IT 禁止 Agent 安装/注册 MCP → 用 CLI 模式**：
+     不要写入或修改任何 `mcpServers` 配置，只安装技能；用
+     `node "<安装目录>/bridge.mjs" status / tools / call <tool> --args-file <json>`
+     调用工具（服务未运行时 `tools` / `call` 会自动在后台拉起桥接服务）；
+   - 既不能注册 MCP 也不能运行本地命令 → 告诉用户该客户端无法接入。
+   选择 stdio / HTTP 时，将配置写入客户端的**持久** `mcpServers`，键名使用 `easyeda-gateway`。
 5. **启动服务**：
    - stdio：配置 `node "<安装目录>/bridge.mjs" --mcp-stdio`；它会先找现有服务，找不到会自动在后台拉起；
    - HTTP：后台运行 `node "<安装目录>/bridge.mjs"`，再连接 `http://127.0.0.1:<port>/mcp`；
+   - CLI：`call` / `tools` 会自动拉起服务；`status` 只检查不启动；也可以让用户手动运行 `<服务目录>/start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`）；
    - 找不到 `node`：Windows 检查 `%LOCALAPPDATA%\easyeda-gateway\endpoint.json` 对应的便携版
      `%LOCALAPPDATA%\easyeda-gateway\node\v26.14.0\node.exe`；macOS / Linux 用 `which node` 检查；
    - 只有你无法启动时，才让用户运行 `<服务目录>/start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`）。
 6. **重载并验证**：
    - 重载 / 重启客户端；
-   - 确认工具列表出现 `eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、
+   - MCP 模式：确认工具列表出现 `eda_context`、`eda_project`、`eda_api`、`eda_library`、`eda_call`、
      `eda_script`、`eda_pcb`、`eda_schematic`、`eda_check`、`eda_export`、`eda_task`、`eda_view`、`eda_order`；
-   - 调用 `eda_context`：
-     - 返回当前工程 → 接通；
+     调用 `eda_context`；
+   - CLI 模式：运行 `node "<安装目录>/bridge.mjs" status` 确认 `edaConnected`，再运行
+     `node "<安装目录>/bridge.mjs" call eda_context '{}'`；
+   - 返回当前工程 → 接通；
      - 返回 `EDA_NOT_CONNECTED`（扩展未连到桥接服务）→ 让用户点顶部菜单
        **Run API Gateway → 开启桥接...**（或「设置...」），并保持状态面板打开或最小化；
        关闭状态面板会断开连接；
@@ -57,6 +64,21 @@
 
 如果用户设置了 `EASYEDA_GATEWAY_HOME`，以该目录为准。
 如果 `endpoint.json` 不存在，说明服务未启动：让用户运行 `start-gateway.bat`（macOS / Linux：`sh start-gateway.sh`），并保持窗口打开。
+
+## CLI 模式（无法注册 MCP 时）
+
+不安装、不注册 MCP server，不修改 MCP 配置，只使用本地命令：
+
+```text
+node "<安装目录>/bridge.mjs" status
+node "<安装目录>/bridge.mjs" tools
+node "<安装目录>/bridge.mjs" call eda_context '{}'
+node "<安装目录>/bridge.mjs" call eda_project --args-file tmp/args.json
+```
+
+- `tools` / `call` 在服务未运行时会自动在后台拉起桥接服务；`status` 只检查状态，不会自动启动。
+- 长 JSON 写入临时文件用 `--args-file`；也可用 `--args -` 从 stdin 读取。
+- 退出码：`0` 成功、`1` 工具返回错误、`2` 连接/参数错误；`--raw` 可查看完整 JSON-RPC 响应。
 
 ## MCP 配置示例
 

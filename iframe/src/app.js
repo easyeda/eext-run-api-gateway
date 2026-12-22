@@ -448,10 +448,28 @@
 		return t('agentPrompt', folder);
 	}
 
+	function serviceDirText(dir) {
+		return String(dir || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/');
+	}
+
+	function cliCardHtml(dir) {
+		const folder = serviceDirText(dir);
+		const prompt = t('mcpCliPrompt', folder);
+		const commands = t('mcpCliCommands', folder);
+		return `<div class="card">
+			<div class="card-title">${ic('terminal')}${t('mcpCli')}<span class="spacer"></span><button class="btn sm" data-act="copy" data-key="cliPrompt">${ic('copy')}${t('mcpCliCopyPrompt')}</button></div>
+			<p class="sub">${esc(t('mcpCliNote'))}</p>
+			<pre class="code" id="cliPrompt" style="margin-top:10px">${esc(prompt)}</pre>
+			<div class="card-title" style="margin-top:12px">${t('mcpCliCommandsTitle')}<span class="spacer"></span><button class="btn sm" data-act="copy" data-key="cliCommands">${ic('copy')}${t('copy')}</button></div>
+			<pre class="code" id="cliCommands">${esc(commands)}</pre>
+		</div>`;
+	}
+
 	function mcpHtml() {
 		if (!control.client.token || !control.client.base) {
+			const folder = serviceDirText(S.pkgDir || t('pkgDirFallback'));
 			const prompt = installPrompt(S.pkgDir || t('pkgDirFallback'));
-			S.copies = { prompt };
+			S.copies = { prompt, cliPrompt: t('mcpCliPrompt', folder), cliCommands: t('mcpCliCommands', folder) };
 			return `<section class="sec">
 				<div class="card">
 					<div class="card-title">${ic('sparkle')}${t('mcpSelfInstall')}</div>
@@ -462,6 +480,7 @@
 					<pre class="code" id="pkgPrompt" style="margin-top:10px">${esc(prompt)}</pre>
 					<div class="btn-row" style="margin-top:10px;justify-content:flex-end"><button class="btn sm primary" data-act="copy" data-key="prompt">${ic('copy')}${t('mcpCopyAgent')}</button></div>
 				</div>
+				${cliCardHtml(S.pkgDir || t('pkgDirFallback'))}
 				<div class="note warn">${ic('alert')}<div>${esc(t('mcpNotConnected'))}</div></div>
 			</section>`;
 		}
@@ -471,14 +490,17 @@
 		const url = S.mcp.url;
 		const token = S.mcp.token;
 		const stdio = S.mcp.stdio;
+		const cliDir = S.mcp.cli?.cwd || stdio.cwd || S.pkgDir || t('pkgDirFallback');
+		const cliFolder = serviceDirText(cliDir);
 		const httpJson = JSON.stringify({ mcpServers: { 'easyeda-gateway': { url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
 		const stdioJson = JSON.stringify({ mcpServers: { 'easyeda-gateway': { command: stdio.command, args: stdio.args, cwd: stdio.cwd } } }, null, 2);
-		S.copies = { url, token, http: httpJson, stdio: stdioJson };
+		S.copies = { url, token, http: httpJson, stdio: stdioJson, cliPrompt: t('mcpCliPrompt', cliFolder), cliCommands: t('mcpCliCommands', cliFolder) };
 		return `<section class="sec">
 			<div class="card">
 				<div class="card-title">${ic('check')}${t('mcpReadyTitle')}</div>
 				<p class="sub">${esc(t('mcpReadyDesc'))}</p>
 			</div>
+			${cliCardHtml(cliDir)}
 			<details class="more">
 				<summary>${ic('sliders')}${t('mcpShowConfig')}</summary>
 				<div class="card">
@@ -808,11 +830,22 @@
 		}
 		S.pkgDir = String(event.target.value || '').trim();
 		void control.host.storageSet('hub.mcp.pkgDir', S.pkgDir);
+		const folder = serviceDirText(S.pkgDir || t('pkgDirFallback'));
 		const prompt = installPrompt(S.pkgDir || t('pkgDirFallback'));
 		S.copies.prompt = prompt;
+		S.copies.cliPrompt = t('mcpCliPrompt', folder);
+		S.copies.cliCommands = t('mcpCliCommands', folder);
 		const pre = document.getElementById('pkgPrompt');
 		if (pre) {
 			pre.textContent = prompt;
+		}
+		const cliPre = document.getElementById('cliPrompt');
+		if (cliPre) {
+			cliPre.textContent = S.copies.cliPrompt;
+		}
+		const cliCommandsPre = document.getElementById('cliCommands');
+		if (cliCommandsPre) {
+			cliCommandsPre.textContent = S.copies.cliCommands;
 		}
 	});
 

@@ -14,7 +14,7 @@
 1. V2 是重写的版本：Agent 侧统一使用 MCP（HTTP 或 stdio 转发）；扩展与桥接默认 HTTP，内嵌浏览器（如 嘉立创下单小助手）无法访问本地 HTTP 时自动回退 WebSocket；V1 的 Agent 侧直接走 WebSocket。
 2. V2 解决了 V1 容易连接不上的问题。
 3. V2 自带 SKILL，无需单独安装 “easyeda-api” SKILL
-4. V2 需要手动启动和手动关闭。
+4. V2 支持 MCP（HTTP / stdio）和 CLI 两种接入方式；桥接服务可由 Agent 自动在后台拉起，停止时运行 `stop.bat` / `stop.sh`（或关闭 `start-gateway.bat` 窗口）。
 
 > 普通用户看前半部分即可；原理、手动配置和开发说明在后半部分。
 
@@ -78,6 +78,26 @@ Agent 会按 `AGENT-SETUP.md` 完成：复制服务、安装 `easyeda-gateway` �
 
 如果 AI 不能改自己的配置，它会给你一段配置和步骤，按它说的粘贴即可。
 
+### 无法安装 MCP 的 Agent（CLI 模式）
+
+如果客户端不支持 MCP，或公司 IT 禁止 Agent 安装/注册 MCP，可以让 Agent 用 CLI 模式：**不注册 MCP、不修改 MCP 配置**，只通过本地命令调用同一套 `eda_*` 工具。
+
+1. 在设置页 **接入 Agent** 的「CLI 模式（无法安装 MCP）」卡片里复制提示词发给 Agent；或直接让它读取 `<服务目录>/AGENT-SETUP.md`。
+2. Agent 只安装 `easyeda-gateway` 技能，不改任何 MCP 配置。
+3. 服务未运行时，`tools` / `call` 命令会自动在后台拉起桥接服务；也可以手动运行 `start-gateway.bat` / `sh start-gateway.sh`。
+4. 在嘉立创EDA 菜单打开 **Run API Gateway → 开启桥接...**，保持面板打开或最小化。
+5. 验证命令：
+
+```shell
+node "<服务目录>/bridge.mjs" status
+node "<服务目录>/bridge.mjs" tools
+node "<服务目录>/bridge.mjs" call eda_context '{}'
+```
+
+- 参数 JSON 较长时写入临时文件：`node "<服务目录>/bridge.mjs" call eda_project --args-file tmp/args.json`。
+- 需要本机能运行 Node；Windows 没有 Node 时先运行一次 `start-gateway.bat`（会自动下载便携版 Node）。
+- 如果 Agent 连本地命令也不能执行，只能在 Agent 客户端允许时手动 HTTP 调用 `/mcp`，或更换支持 MCP 的客户端。
+
 ### 只有 Agent 无法自动完成时
 
 再让用户手动介入：
@@ -120,7 +140,9 @@ Agent 会按 `AGENT-SETUP.md` 完成：复制服务、安装 `easyeda-gateway` �
 | 移动 Agent 安装服务的目录后 AI 连不上 | 停止并重新启动服务，把 Agent 的 MCP 配置里的 `bridge.mjs` 路径改成新位置 |
 | WorkBuddy 用 stdio 还要先开 bat 吗 | 不需要；`--mcp-stdio` 会自动拉起后台服务（`autoPair: true`）。HTTP 接入仍需要服务先运行 |
 | 保存文件失败 | 浏览器版没有 `sys_FileSystem`；`eda_export` 会直接返回 base64，让 AI 写盘即可 |
-| 不知道 AI 支不支持 MCP | 在 AI 的设置里找「MCP / MCP Servers / 连接器」 |
+| 客户端不支持 MCP / IT 禁止 Agent 安装 MCP | 用设置页「CLI 模式（无法安装 MCP）」的提示词；Agent 不改 MCP 配置，改用 `node "<服务目录>/bridge.mjs" call ...`，服务未运行会自动后台拉起 |
+| CLI 提示找不到 `node` | Windows 先运行一次 `start-gateway.bat` 下载便携版 Node，再用 `%LOCALAPPDATA%\easyeda-gateway\node\v26.14.0\node.exe` 的绝对路径；macOS / Linux 安装 Node 20+ |
+| 不知道 AI 支不支持 MCP | 在 AI 的设置里找「MCP / MCP Servers / 连接器」；找不到就用 CLI 模式 |
 
 ---
 
@@ -149,6 +171,19 @@ GUI Agent（Trae / WorkBuddy / Codex GUI …）      CLI Agent（Codex CLI / Cla
 - 插件不保存模型密钥。
 
 ## 手动接入方式
+
+**CLI 模式**（不注册 MCP 的 Agent，推荐）：
+
+```shell
+node "<服务目录>/bridge.mjs" status
+node "<服务目录>/bridge.mjs" tools
+node "<服务目录>/bridge.mjs" call eda_context '{}'
+node "<服务目录>/bridge.mjs" call eda_project --args-file tmp/args.json
+```
+
+- 不需要在 Agent 客户端里配置 `mcpServers`；`tools` / `call` 会自动在后台拉起服务，`--no-start` 可关闭自动拉起。
+- 退出码：`0` 成功、`1` 工具返回错误、`2` 连接/参数错误；`--raw` 输出完整 JSON-RPC 响应。
+- 令牌和端口由 CLI 自动读取（`%LOCALAPPDATA%\easyeda-gateway` 或 `~/.config/easyeda-gateway`）。
 
 **HTTP MCP**（Trae、Codex、Cursor、VS Code 等）：
 

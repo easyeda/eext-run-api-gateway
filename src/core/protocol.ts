@@ -114,6 +114,11 @@ export interface McpConfig {
 		args: string[];
 		cwd: string;
 	};
+	cli?: {
+		command: string;
+		script: string;
+		cwd: string;
+	};
 }
 
 export interface RuntimeStatus {

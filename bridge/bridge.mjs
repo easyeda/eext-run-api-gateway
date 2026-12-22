@@ -16,6 +16,9 @@
  * 用法：
  *   node bridge.mjs [--port N] [--host 127.0.0.1]
  *   node bridge.mjs --mcp-stdio        # 作为 stdio MCP 服务运行（由外部 Agent 启动），内部转发到主进程
+ *   node bridge.mjs status             # CLI 模式：查看服务与 EDA 连接状态
+ *   node bridge.mjs tools              # CLI 模式：列出可用工具
+ *   node bridge.mjs call <tool> [--args '<json>' | --args-file <path>]
  *   node bridge.mjs --help | --version
  */
 import { Buffer } from 'node:buffer';
@@ -448,10 +451,10 @@ async function jsonBody(req) {
 	}
 }
 
-function requireAuth(req) {
+function requireAuth(req, allowAgent = false) {
 	const matched = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
 	const token = matched ? matched[1].trim() : '';
-	if (!token || !panelTokens.has(token)) {
+	if (!token || (!panelTokens.has(token) && !(allowAgent && token === agentToken))) {
 		throw new HttpError(401, 'UNAUTHORIZED', '令牌缺失或失效，请重新配对');
 	}
 	return token;
@@ -1290,7 +1293,7 @@ async function handleRequest(req, res) {
 			ok(res, pair(body.code, body.clientInfo, String(req.headers.origin || '')));
 			return;
 		}
-		requireAuth(req);
+		requireAuth(req, pathname === '/v1/status' && req.method === 'GET');
 		const method = req.method;
 		const segments = pathname.split('/').filter(Boolean); // ['v1', ...]
 		const clientId = clientIdOf(req);
@@ -1316,6 +1319,7 @@ async function handleRequest(req, res) {
 				url: `http://${config.host}:${listenPort}/mcp`,
 				token: agentToken,
 				stdio: { command: 'node', args: [path.join(PKG_DIR, 'bridge.mjs'), '--mcp-stdio'], cwd: PKG_DIR },
+				cli: { command: 'node', script: path.join(PKG_DIR, 'bridge.mjs'), cwd: PKG_DIR },
 			});
 			return;
 		}
@@ -1812,6 +1816,243 @@ async function ensureService() {
 	return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* CLI 模式（不注册 MCP 的 Agent 通过本地命令调用工具）                  */
+/* ------------------------------------------------------------------ */
+
+function cliError(message, code = 2) {
+	const error = new Error(message);
+	error.cliCode = code;
+	throw error;
+}
+
+async function readStdinText() {
+	let data = '';
+	for await (const chunk of process.stdin) {
+		data += chunk;
+	}
+	return data;
+}
+
+async function cliFetch(base, pathname, options = {}) {
+	const { method = 'GET', token = '', body, timeoutMs = 10000, mcp = false } = options;
+	const headers = {};
+	if (token) {
+		headers.Authorization = `Bearer ${token}`;
+	}
+	if (body !== undefined) {
+		headers['Content-Type'] = 'application/json';
+	}
+	if (mcp) {
+		headers.Accept = 'application/json, text/event-stream';
+		headers['X-Bridge-Client'] = 'cli';
+	}
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const res = await fetch(`${base}${pathname}`, {
+			method,
+			headers,
+			body: body === undefined ? undefined : JSON.stringify(body),
+			signal: controller.signal,
+		});
+		const text = await res.text();
+		let json = null;
+		try {
+			json = text ? JSON.parse(text) : null;
+		}
+		catch { /* 非 JSON 响应由调用方处理 */ }
+		return { res, text, json };
+	}
+	catch (error) {
+		if (error?.name === 'AbortError') {
+			cliError(`request to ${base}${pathname} timed out after ${timeoutMs} ms`, 2);
+		}
+		cliError(`cannot reach local bridge at ${base}: ${error?.message || error}`, 2);
+	}
+	finally {
+		clearTimeout(timer);
+	}
+}
+
+async function cliResolveBase(autoStart) {
+	if (process.env.EASYEDA_GATEWAY_URL) {
+		const base = String(process.env.EASYEDA_GATEWAY_URL).replace(/\/+$/, '');
+		const health = await cliFetch(base, '/v1/health', { timeoutMs: 3000 });
+		if (!health.res.ok || health.json?.data?.service !== SERVICE) {
+			cliError(`EASYEDA_GATEWAY_URL is not a reachable ${SERVICE} service: ${base}`, 2);
+		}
+		return base;
+	}
+	let endpoint = await findService();
+	if (!endpoint && autoStart) {
+		endpoint = await ensureService();
+	}
+	if (!endpoint) {
+		cliError('local bridge service is not running; run start-gateway.bat (macOS/Linux: sh start-gateway.sh) once, or run a call/tools command without --no-start to start it in the background', 2);
+	}
+	return `http://127.0.0.1:${endpoint.port}`;
+}
+
+function cliToken() {
+	const override = typeof args.token === 'string' ? args.token : '';
+	return process.env.EASYEDA_GATEWAY_TOKEN || override || agentToken;
+}
+
+async function cliMcp(base, token, payload, timeoutMs) {
+	const out = await cliFetch(base, '/mcp', { method: 'POST', token, body: payload, timeoutMs, mcp: true });
+	if (!out.res.ok) {
+		const err = out.json?.error;
+		cliError(`bridge returned HTTP ${out.res.status}${err ? `: ${err.code || ''} ${err.message || ''}`.trimEnd() : ''}`, 2);
+	}
+	if (!out.json) {
+		cliError(`bridge returned an invalid JSON response (HTTP ${out.res.status})`, 2);
+	}
+	if (out.json.error) {
+		const err = out.json.error;
+		cliError(`MCP error${err.code !== undefined ? ` ${err.code}` : ''}: ${err.message || JSON.stringify(err)}`, 2);
+	}
+	return out.json;
+}
+
+async function cliInitialize(base, token) {
+	await cliMcp(base, token, {
+		jsonrpc: '2.0',
+		id: 1,
+		method: 'initialize',
+		params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'easyeda-gateway-cli', version: VERSION } },
+	}, 15000);
+}
+
+async function runCli(command) {
+	try {
+		if (command === 'status') {
+			const base = await cliResolveBase(false);
+			const health = await cliFetch(base, '/v1/health', { timeoutMs: 3000 });
+			if (!health.res.ok || health.json?.data?.service !== SERVICE) {
+				cliError(`not a ${SERVICE} service at ${base}`, 2);
+			}
+			const token = cliToken();
+			const status = await cliFetch(base, '/v1/status', { token, timeoutMs: 5000 });
+			if (!status.res.ok) {
+				const err = status.json?.error;
+				cliError(`bridge returned HTTP ${status.res.status}${err ? `: ${err.code || ''} ${err.message || ''}`.trimEnd() : ''}`, 2);
+			}
+			const data = status.json?.data || {};
+			const consumer = data.consumer || null;
+			const out = {
+				service: data.service || SERVICE,
+				version: data.version || health.json?.data?.version || null,
+				protocol: data.protocol ?? health.json?.data?.protocol ?? null,
+				port: data.port ?? health.json?.data?.port ?? null,
+				paired: !!health.json?.data?.paired,
+				edaConnected: !!(consumer && consumer.online),
+				eda: consumer?.eda || null,
+				project: consumer?.project || null,
+				document: consumer?.document || null,
+				page: consumer?.page || null,
+				tasks: data.tasks || null,
+			};
+			if (!out.edaConnected) {
+				out.hint = 'EDA extension is not connected: open Run API Gateway from the EDA menu and keep the panel open or minimized.';
+			}
+			console.log(JSON.stringify(out, null, 2));
+			return;
+		}
+		if (command === 'tools') {
+			const base = await cliResolveBase(!args['no-start']);
+			const token = cliToken();
+			await cliInitialize(base, token);
+			const response = await cliMcp(base, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, 15000);
+			const tools = Array.isArray(response.result?.tools) ? response.result.tools : [];
+			if (args.json) {
+				console.log(JSON.stringify({ count: tools.length, tools }, null, 2));
+			}
+			else {
+				console.log(JSON.stringify({
+					count: tools.length,
+					tools: tools.map(tool => ({
+						name: tool.name,
+						description: String(tool.description || '').replace(/\s+/g, ' ').slice(0, 160),
+					})),
+				}, null, 2));
+			}
+			return;
+		}
+		if (command === 'call') {
+			const tool = args._[1];
+			if (!tool) {
+				cliError('usage: node bridge.mjs call <tool> [--args \'<json>\' | --args-file <path>]', 2);
+			}
+			let rawArgs = '{}';
+			if (typeof args['args-file'] === 'string') {
+				if (args['args-file'] === '-') {
+					rawArgs = await readStdinText();
+				}
+				else {
+					try {
+						rawArgs = fs.readFileSync(path.resolve(process.cwd(), args['args-file']), 'utf8');
+					}
+					catch (error) {
+						cliError(`cannot read --args-file: ${error?.message || error}`, 2);
+					}
+				}
+			}
+			else if (typeof args.args === 'string') {
+				rawArgs = args.args === '-' ? await readStdinText() : args.args;
+			}
+			else if (args._[2] !== undefined) {
+				rawArgs = args._[2] === '-' ? await readStdinText() : String(args._[2]);
+			}
+			let toolArgs;
+			try {
+				toolArgs = JSON.parse(rawArgs);
+			}
+			catch (error) {
+				cliError(`tool arguments are not valid JSON: ${error?.message || error}`, 2);
+			}
+			if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
+				cliError('tool arguments must be a JSON object', 2);
+			}
+			const timeoutValue = Number(args.timeout);
+			const timeoutMs = Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : 620000;
+			const idempotencyKey = typeof args['idempotency-key'] === 'string' && args['idempotency-key']
+				? args['idempotency-key']
+				: crypto.randomUUID();
+			const base = await cliResolveBase(!args['no-start']);
+			const token = cliToken();
+			await cliInitialize(base, token);
+			const response = await cliMcp(base, token, {
+				jsonrpc: '2.0',
+				id: 2,
+				method: 'tools/call',
+				params: { name: tool, arguments: toolArgs, _meta: { idempotencyKey } },
+			}, timeoutMs);
+			if (args.raw) {
+				console.log(JSON.stringify(response, null, 2));
+				process.exitCode = response.result?.isError ? 1 : 0;
+				return;
+			}
+			const result = response.result;
+			const content = Array.isArray(result?.content) ? result.content : [];
+			const texts = content.filter(item => item && item.type === 'text' && typeof item.text === 'string').map(item => item.text);
+			const output = texts.length ? texts.join('\n') : JSON.stringify(result ?? response, null, 2);
+			process.stdout.write(output.endsWith('\n') ? output : `${output}\n`);
+			process.exitCode = result?.isError ? 1 : 0;
+			return;
+		}
+		cliError(`unknown CLI command: ${command} (supported: status / tools / call)`, 2);
+	}
+	catch (error) {
+		if (error?.cliCode) {
+			console.error(`[easyeda-gateway] ${error.message}`);
+			process.exitCode = error.cliCode;
+			return;
+		}
+		throw error;
+	}
+}
+
 async function runStdio() {
 	// MCP 客户端关闭 stdout 时不要在写入时崩溃
 	process.stdout.on('error', (error) => {
@@ -1950,13 +2191,25 @@ function printHelp() {
 Usage:
   node bridge.mjs [options]
   node bridge.mjs --mcp-stdio
+  node bridge.mjs status
+  node bridge.mjs tools [--json]
+  node bridge.mjs call <tool> [--args '<json>' | --args-file <path>] [--timeout <ms>] [--idempotency-key <key>]
 
 Options:
   --port <N>        Listen port (default: picked automatically in ${config.portRange[0]}-${config.portRange[1]})
   --host <H>        Listen address (default 127.0.0.1; a non-loopback address requires allowRemote=true in config.json)
+  --no-start        CLI mode: do not start the bridge in the background when it is not running
+  --json            CLI tools: print the full tool schemas
+  --raw             CLI call: print the raw JSON-RPC response
   --help, --version
 
-Environment: EASYEDA_GATEWAY_HOME, EASYEDA_GATEWAY_PORT, EASYEDA_GATEWAY_HOST, EASYEDA_GATEWAY_DEBUG`);
+CLI mode (agents that cannot register MCP):
+  node bridge.mjs call eda_context '{}'
+  node bridge.mjs call eda_project --args-file tmp/args.json
+  The CLI talks to the same local /mcp endpoint with the agent token; no MCP config is modified.
+  Exit codes: 0 success, 1 tool error, 2 connection / argument error.
+
+Environment: EASYEDA_GATEWAY_HOME, EASYEDA_GATEWAY_PORT, EASYEDA_GATEWAY_HOST, EASYEDA_GATEWAY_DEBUG, EASYEDA_GATEWAY_TOKEN, EASYEDA_GATEWAY_URL`);
 }
 
 async function main() {
@@ -1966,6 +2219,11 @@ async function main() {
 	}
 	if (args.version) {
 		console.log(VERSION);
+		return;
+	}
+	const cliCommand = args._[0];
+	if (cliCommand === 'status' || cliCommand === 'tools' || cliCommand === 'call') {
+		await runCli(cliCommand);
 		return;
 	}
 	if (args['mcp-stdio']) {
