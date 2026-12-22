@@ -8,7 +8,7 @@
  * - 接口映射（§9.11，4.1.128 实测）：step = get3DFile；sch pdf = getExportDocumentFile。
  */
 import type { ToolCtx } from './tool-kit';
-import { blobToBase64, booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, legacyBrowserUnstable, ok, optionalArg, ToolError } from './tool-kit';
+import { blobToBase64, booleanArg, callMethod, currentDocument, DOC_TYPE_PCB, DOC_TYPE_SCHEMATIC_PAGE, has, ok, optionalArg, ToolError } from './tool-kit';
 
 interface ExportMapping {
 	pcb: { path: string; method: string; args: (args: Record<string, any>) => any[] } | null;
@@ -166,19 +166,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			throw new ToolError('DOC_TYPE_MISMATCH', `exporting ${kind} requires an active PCB; the active document is a schematic`);
 		}
 		throw new ToolError('DOC_NOT_ACTIVE', `exporting ${kind} requires an open, active schematic / PCB (gerber / pick_place / step are PCB-only)`);
-	}
-	let isClient = false;
-	try {
-		isClient = !!ctx.eda.sys_Environment?.isClient?.();
-	}
-	catch { /* 探测失败按浏览器版处理 */ }
-	if (kind === 'pdf' && !isClient) {
-		// 4.1.128 实测：浏览器版 PDF 导出会阻塞制造数据接口，扩展随即掉线（TASK_UNKNOWN），任务必丢
-		// 3.x 浏览器版 render_page 也被禁用（renderRegion 挂死），只能指向 take_screenshot
-		const pageHint = legacyBrowserUnstable(ctx.eda)
-			? 'Use eda_view take_screenshot for 2D page images (render_page is also unavailable on 3.x browser editions), or export the PDF from the desktop client'
-			: 'Use eda_view render_page (png / svg) or take_screenshot for page images, or export the PDF from the desktop client';
-		throw new ToolError('EXPORT_PDF_UNSUPPORTED_BROWSER', `PDF export is not usable in the browser edition: the manufacturing-data PDF API blocks and the extension drops its bridge connection (the task is lost). ${pageHint}`);
 	}
 	const raw = await callMethod(ctx.eda, mapping.path, mapping.method, mapping.args(args));
 	const saved = await saveRaw(ctx, raw, exportFileName(kind, args), String(optionalArg(args, 'path', '')), booleanArg(args, 'overwrite', false));

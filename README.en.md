@@ -246,8 +246,8 @@ The browser edition has no desktop system APIs:
   falls back to the bridge service at `ws://127.0.0.1:<port>/ws` (same auth and pairing); the agent MCP
   config stays unchanged, and the desktop client / normal browsers still prefer HTTP.
 - EDA 3.x browser editions have platform limits: DRC, unrouted check, stackup read/write, 3D preview,
-  `render_page`, PDF export, ordering, closing documents, `commit_command_group` and similar return
-  `UNSUPPORTED_IN_BROWSER` / `EXPORT_PDF_UNSUPPORTED_BROWSER`; `add_wires` is limited to 4 wires per
+  `render_page`, ordering, closing documents, `commit_command_group` and similar return
+  `UNSUPPORTED_IN_BROWSER`; `add_wires` is limited to 4 wires per
   call; creating directly in the project library is rejected with `UNSUPPORTED_IN_VERSION`; use the
   desktop client or 4.x instead.
 

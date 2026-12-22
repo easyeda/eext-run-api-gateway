@@ -660,15 +660,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				: targetLibraryUuid);
 			const resolvedSource = await realLibraryUuid(eda, sourceLibraryUuid);
 			const path = kind === 'footprint' ? 'lib_Footprint' : kind === 'symbol' ? 'lib_Symbol' : 'lib_Device';
-			// 浏览器版 lib_*.copy 会阻塞渲染进程并拖断扩展连接（4.1.128 两轮实测：响应丢失 / 副本不可确认），
-			// 提前拦截，避免把用户正在编辑的工程一起拖下线
-			if (!isDesktopEdition(eda) && !optionalArg(args, 'allowUnstable', false)) {
-				// 3.x 浏览器版 get_source / update_source 也被禁用、create_* 只能建空骨架，替代路径只剩「直接放置系统器件」或桌面客户端
-				const alternative = legacyBrowserUnstable(eda)
-					? 'copy in the desktop client, or place the system-library device directly (copying is not required for placing); on 3.x browser editions create_* only creates an empty skeleton and get_source / update_source are unavailable, so build geometry in the desktop client'
-					: 'copy in the desktop client, build the entry with create_* + get_source / update_source, or place the system-library device directly (copying is not required for placing)';
-				throw new ToolError('UNSUPPORTED_IN_BROWSER', `${path}.copy blocks the browser-edition renderer and drops the bridge connection (verified on 4.1.128); ${alternative}. Pass allowUnstable: true to try it anyway`);
-			}
 			if (!has(eda, path, 'copy')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.copy`);
 			}
@@ -1338,7 +1329,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 			}
 			const uuid = requireArg(args, 'uuid', action);
 			const libraryUuid = requireArg(args, 'libraryUuid', action);
-			const desktop = isDesktopEdition(eda);
 			let path = kind === 'symbol' ? 'lib_Symbol' : 'lib_Footprint';
 			let renderUuid = uuid;
 			let renderLibraryUuid = await realLibraryUuid(eda, libraryUuid);
@@ -1357,8 +1347,8 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				};
 				const symbolRef = refOf(association.symbol, association.symbolUuid, association.symbolLibraryUuid);
 				const footprintRef = refOf(association.footprint, association.footprintUuid, association.footprintLibraryUuid);
-				// 浏览器版符号渲染会阻塞渲染进程（§ export_pdf 同类）：降级画封装图
-				const chosen = desktop ? (symbolRef ?? footprintRef) : (footprintRef ?? symbolRef);
+				// 4.1.128 浏览器版实测 lib_Symbol.getRenderImage 可用（返回 PNG Blob），符号优先，缺符号时退回封装
+				const chosen = symbolRef ?? footprintRef;
 				if (!chosen) {
 					throw new ToolError('RENDER_FAILED', `device ${uuid} has no associated symbol / footprint to render; pass kind: symbol / footprint with that entry's own uuid`);
 				}
@@ -1366,10 +1356,6 @@ export async function handle(ctx: ToolCtx): Promise<Record<string, any>> {
 				renderUuid = chosen.uuid;
 				renderLibraryUuid = chosen.libraryUuid;
 				source = path === 'lib_Symbol' ? { symbolUuid: renderUuid, libraryUuid: renderLibraryUuid } : { footprintUuid: renderUuid, libraryUuid: renderLibraryUuid };
-			}
-			// 浏览器版 lib_Symbol.getRenderImage 会阻塞渲染进程并拖断扩展连接：提前拦截
-			if (path === 'lib_Symbol' && !desktop) {
-				throw new ToolError('UNSUPPORTED_IN_BROWSER', 'lib_Symbol.getRenderImage blocks the browser-edition renderer and drops the bridge connection; use the desktop client, or place the device and use eda_view take_screenshot');
 			}
 			if (!has(eda, path, 'getRenderImage')) {
 				throw new ToolError('UNSUPPORTED_IN_VERSION', `this version lacks ${path}.getRenderImage; fall back to eda_schematic / eda_pcb place_component + eda_view take_screenshot`);

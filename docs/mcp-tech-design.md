@@ -12,7 +12,7 @@
 | `eda_context` | 一次返回：`runtime`（desktop/browser）、EDA 版本、`isClient`/`isWeb`、`privateEdition`/`edition`、`mode`、`capabilities`（systemApi/saveFile）、画布 `selection`、环境 `note`；无参数 |
 | `eda_project` | `get_status`（当前工程 / 已打开文档与激活 tabId / 图页列表 / Board 关联）、`list_projects`（多团队工程列表，`limit` 默认 200、单次上限 200，更多用 `offset` 分页，返回 `offset` / `limit` / `total` / `hasMore` / `nextOffset`；只读本页工程属性、深 offset 不扫前缀，15s 预算截断后照 `nextOffset` 继续；每 10 项让出一次事件循环；单工程读取失败只告警继续）、`create_project`（从 0 建工程，创建后先读文档列表，复用自带的 Board / 原理图 / PCB / 面板，没有文档时才建 Board；**无个人工程空间的私有部署需传 `teamUuid`**）、`open_project`（按名称 / UUID）、`open_page`（优先按 `uuid`，再按名称开图页）、`save_document` / `close_document`（可按 `uuid` 指定文档，内置 persist 等待） |
 | `eda_api` | `query` 关键字检索（桥接侧应答）、命名空间总览、类方法列表、方法签名 / 参数 / 枚举 / 示例 |
-| `eda_library` | `list_libraries`（可用库列表）、`search_devices`（器件，scope：system / personal / all-user / library / project，支持 lcsc）、`batch_search_devices`（多关键词一次查，按词分组返回 total / offset 分页，v4.1.103+）、`search_footprints`（封装搜索）、`search_models3d`（3D 模型搜索）、`bind_footprint`、`bind_model3d`（器件 / 封装）、`copy_entry`（复制到工程库等可写库；浏览器版 `lib_*.copy` 阻塞渲染器并拖断连接，直接返回 `UNSUPPORTED_IN_BROWSER`，`allowUnstable: true` 可强行尝试；3.x 浏览器版 `create_*` 仅建空骨架且 `get_source` / `update_source` 不可用，只能直接放置系统器件或到桌面客户端复制）、`create_device / create_footprint / create_symbol`（骨架 + 符号 / 封装几何：标准封装走向导、异形走文档源码，贴图工作流；3.x 浏览器版向导路径在创建骨架前直接 `UNSUPPORTED_IN_BROWSER`——r8 实测 openInEditor 阻塞渲染线程、向导返回 false 仅建骨架，r9 发现门禁若在 create 之后会留下空骨架，故前移；工程库上 `lib_*.create` 返回空，骨架用个人库）、`get_source / update_source`（读回 / 写回库条目文档源码；3.x 浏览器版两者均在调用前直接拒绝——`getDocumentSource` / `updateDocumentSource` 阻塞渲染线程，且后者对非法源码也返回 true 无法回读校验）、`modify_entry`（名称 / 描述 / 参数等属性级）、`render_entry`（符号 / 封装渲染图，`getRenderImage`） |
+| `eda_library` | `list_libraries`（可用库列表）、`search_devices`（器件，scope：system / personal / all-user / library / project，支持 lcsc）、`batch_search_devices`（多关键词一次查，按词分组返回 total / offset 分页，v4.1.103+）、`search_footprints`（封装搜索）、`search_models3d`（3D 模型搜索）、`bind_footprint`、`bind_model3d`（器件 / 封装）、`copy_entry`（复制到工程库等可写库；4.1.128 浏览器版也可正常调用 `lib_*.copy`；3.x 浏览器版 `create_*` 仅建空骨架且 `get_source` / `update_source` 不可用，几何到桌面客户端做）、`create_device / create_footprint / create_symbol`（骨架 + 符号 / 封装几何：标准封装走向导、异形走文档源码，贴图工作流；3.x 浏览器版向导路径在创建骨架前直接 `UNSUPPORTED_IN_BROWSER`——r8 实测 openInEditor 阻塞渲染线程、向导返回 false 仅建骨架，r9 发现门禁若在 create 之后会留下空骨架，故前移；工程库上 `lib_*.create` 返回空，骨架用个人库）、`get_source / update_source`（读回 / 写回库条目文档源码；3.x 浏览器版两者均在调用前直接拒绝——`getDocumentSource` / `updateDocumentSource` 阻塞渲染线程，且后者对非法源码也返回 true 无法回读校验）、`modify_entry`（名称 / 描述 / 参数等属性级）、`render_entry`（符号 / 封装渲染图，`getRenderImage`） |
 | `eda_call` | 单次 `eda.<className>.<method>(...args)`；`intent` 审计；`toPlain` 规范化；超 256KB 走 blobs 文件 |
 | `eda_script` | 异步函数体兜底（注入 `eda`）；多步编排 / 条件分支 / 几何计算；`__blob` 摘要；超时 120s；抛错返回 `SCRIPT_ERROR` 并带脚本行号 |
 | `eda_pcb` | `get_snapshot`（组件平铺 `getState_*`，带 `primitiveId` / `outlineIds` / `counts`）、`set_outline`（板框支持闭合 polyline 与板框层独立 line 两种形态；返回 `createdAs` / `deletedIds` / `outlineIds`，无新板框时报 `OUTLINE_FAILED`）、`add_pour`（动态铜）、`add_fill`（静态铜）、`get_stackup`、`set_layers`、`set_stackup`、`place_component`（放置库器件，pcb）、`move_components`（自动重建覆铜）、`route_tracks`（逐段 `pcb_PrimitiveLine.create`，返回 `primitiveIds`）、`start_auto_route`（默认 `optimization: 1`；0 导线自动重试一次）、`add_vias`、`set_designator`（位号文字位置 / 旋转）、`delete_primitives`（按图元所属类删除并回读校验，返回 `notFound`，自动重建覆铜）、`import_changes`（原理图 → PCB，重复位号告警）、`commit_command_group`（提交遗留命令组） |
@@ -634,7 +634,7 @@
   - 返回值形如 `{"type":"DOCHEAD",...}||{...,"uuid":"..."}`，**必须校验 DOCHEAD 里的 uuid 与请求条目一致**：实测会返回另一个符号的源码并伪装成功，不一致时报 `SOURCE_MISMATCH`，不要拿它改写
 - `update_source`：直接 `lib_*.updateDocumentSource(uuid, libraryUuid, source)`（`libraryUuid` 为工程库时先归一化为真实工程 UUID），**无论返回值是 true 还是 false 都回读比对**（4.1.128 实测：相同内容写回返回 `false`；真实修改有时返回 `true` 却未落库）。回读与提交内容一致时返回 `ok`（`updated` 取接口返回值，另带 `verified:true`；内容未变则 `unchanged:true` + warning，避免 Agent 反复重试 no-op）；回读与提交内容不一致时，桌面端自动打开并激活条目编辑页重写 + `sch_Document.save` / `pcb_Document.save` 再回读（4.1.128 实测符号编辑页未打开时写入返回 true 但不落库）；编辑页保存会重排源码（ticket / PART id / 补系统属性），此时按几何图元计数 + 属性值是否全部保留做语义校验；仍不一致报 `UPDATE_FAILED`（伪成功不再放过）；没有 `getDocumentSource` 无法回读时按接口返回值返回并带 `verified:false`；3.x 浏览器版 `update_source` 在调用前直接返回 `UNSUPPORTED_IN_BROWSER`（3.2.217 r13 实测：`updateDocumentSource` 对非法源码也返回 `true`，而 `getDocumentSource` 阻塞渲染线程无法回读校验，写坏无法发现），几何修改在桌面客户端做
 - `kind` 只支持 `symbol` / `footprint`（器件条目本身没有文档源码）；`getDocumentSource` 与回退链路都缺失返回 `UNSUPPORTED_IN_VERSION`
-- `render_entry` 支持 `kind: symbol / footprint / device`（device 先 `lib_Device.get` 解析关联符号 / 封装再渲染，4.1.128 工程库 get 抛错时回退 `lib_Device.search` 读取；浏览器版取封装）；**浏览器版渲染 symbol 会阻塞渲染器并导致扩展掉线**，直接返回 `UNSUPPORTED_IN_BROWSER`（改用桌面客户端，或放置后 `eda_view take_screenshot`）；封装渲染在浏览器版只放行、不做保证
+- `render_entry` 支持 `kind: symbol / footprint / device`（device 先 `lib_Device.get` 解析关联符号 / 封装再渲染，4.1.128 工程库 get 抛错时回退 `lib_Device.search` 读取；符号优先，缺符号退回封装）；4.1.128 浏览器版 `lib_Symbol.getRenderImage` / `lib_Footprint.getRenderImage` 均可用（实测 symbol 返回 13871 B PNG Blob），按 base64 / blobs 返回
 - 写回后必须 `getGeometry` 回读 / `render_entry` 目检，`updateDocumentSource` 返回 `true` 不代表几何已生效
 
 **验证闭环**（弥补 `eda_check` 不覆盖库几何）：
@@ -1290,7 +1290,7 @@ try {
 - 处理 Gerber zip、层设置、钻孔层
 - 写入 `path`，返回绝对路径和大小
 - `pdf` 默认当前激活文档：原理图用 `sch_ManufactureData`，PCB 用 `pcb_ManufactureData`；签名执行前用 `eda_api` 确认
-- **浏览器版不支持 `export_pdf`**：4.1.128 实测 `getPdfFile` / `getExportDocumentFile` 会阻塞并导致扩展掉线（任务丢失，`TASK_UNKNOWN`），工具直接返回 `EXPORT_PDF_UNSUPPORTED_BROWSER`，引导改用 `eda_view take_screenshot`（4.x 浏览器版也可用 `render_page`；3.x 浏览器版 `render_page` 同样不可用），或在桌面版导出 PDF
+- **浏览器版同样支持 `export_pdf`**：4.1.128 浏览器版实测 `pcb_ManufactureData.getPdfFile` / `sch_ManufactureData.getExportDocumentFile` 正常返回 PDF（按 base64 / blobs 返回，由 Agent 写盘）；不再有 `EXPORT_PDF_UNSUPPORTED_BROWSER` 拦截
 - 覆盖：目标文件已存在时报 `SAVE_FAILED`（`saveFileToFileSystem` 不覆盖）；`overwrite: true`（默认 `false`）先删再写，仅桌面版
 - 文档类型前置：`gerber` / `pick_place` / `step` 需当前激活 PCB；`bom` / `pdf` / `netlist` 原理图与 PCB 均可（接口不同）；类型不符返回 `DOC_TYPE_MISMATCH`
 
@@ -1525,7 +1525,7 @@ pcb_ManufactureData.placeComponentsOrder(false, true)
 | `eda_library bind_footprint` | 器件封装绑定成功，回读一致 |
 | `eda_library bind_footprint` 系统库器件 | 提示先 copy 到可写库 |
 | `eda_library copy_entry` 系统库 → 工程库 | 返回新 UUID，可继续修改 |
-| `eda_library copy_entry` 浏览器版 | 返回 `UNSUPPORTED_IN_BROWSER`，连接不掉线；`allowUnstable: true` 才实际调用 `lib_*.copy` |
+| `eda_library copy_entry` 浏览器版 | 正常调用 `lib_*.copy`（4.1.128 浏览器版实测可用），返回新 UUID |
 | `eda_library copy_entry` 未打开工程 | 提示 project library 不可用 |
 | `eda_library create_device` device 骨架（可写库） | 返回新 UUID，可继续 bind / modify |
 | `eda_library create_device` 系统库目标 | 拒绝并提示先 copy |
@@ -1728,7 +1728,7 @@ pcb_ManufactureData.placeComponentsOrder(false, true)
 | `export_gerber` | `pcb_ManufactureData.getGerberFile`（一键 zip，mm / 4:5） | ⚠️ |
 | `export_pick_place` | `pcb_ManufactureData.getPickAndPlaceFile`（csv 单位 mm） | ⚠️ |
 | `export_step` | `pcb_ManufactureData.get3DFile` | ⚠️ |
-| `export_pdf` | `pcb_ManufactureData.getPdfFile` / `sch_ManufactureData.getExportDocumentFile`；浏览器版直接 `EXPORT_PDF_UNSUPPORTED_BROWSER`（接口阻塞导致扩展掉线） | ⚠️ |
+| `export_pdf` | `pcb_ManufactureData.getPdfFile` / `sch_ManufactureData.getExportDocumentFile`；浏览器版同样可用（返回 base64 / blobs） | ⚠️ |
 | `export_netlist` | `pcb/sch_ManufactureData.getNetlistFile` | ⚠️ |
 | `save_file` 兜底 | 任意返回文件的接口 + `path` 落盘 | 同左 |
 

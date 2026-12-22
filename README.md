@@ -224,7 +224,7 @@ API 索引通常不需要手动维护：运行时启动后会比较当前 EDA �
 - 不可用接口返回 `API_UNAVAILABLE_IN_BROWSER`；
 - 需要文件时 `eda_export` 直接返回 base64（超 256KB 走 blobs 文件），由 Agent 自己写盘。
 - 浏览器版（包括 JLCONE 客户端内嵌的 EasyEDA Pro）若页面到 `127.0.0.1` 的 HTTP 请求被 Chromium 本地网络策略拦截，扩展会自动回退到桥接服务的 `ws://127.0.0.1:<端口>/ws`（同一套鉴权与配对）；Agent 的 MCP 配置无需改动，桌面客户端和普通浏览器仍优先 HTTP。
-- EDA 3.x 浏览器版有平台限制：DRC、未布线、层叠读写、3D 预览、`render_page`、PDF 导出、下单、关闭文档、`commit_command_group` 等返回 `UNSUPPORTED_IN_BROWSER` / `EXPORT_PDF_UNSUPPORTED_BROWSER`；`add_wires` 单次最多 4 段；不支持直接创建工程库条目（返回 `UNSUPPORTED_IN_VERSION`）；请改用桌面客户端或 4.x。
+- EDA 3.x 浏览器版有平台限制：DRC、未布线、层叠读写、3D 预览、`render_page`、下单、关闭文档、`commit_command_group` 等返回 `UNSUPPORTED_IN_BROWSER`；`add_wires` 单次最多 4 段；不支持直接创建工程库条目（返回 `UNSUPPORTED_IN_VERSION`）；请改用桌面客户端或 4.x。
 
 ## 安全边界
 

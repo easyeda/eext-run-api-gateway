@@ -152,9 +152,7 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
    3.x 浏览器版应在**发起任何 `getDocumentSource` 调用之前**直接报 `SOURCE_READ_FAILED`（打开编辑页和 `getDocumentSource`
    本身都会阻塞渲染线程并拖断桥接，工具已整体禁用）；返回应很快（秒级），若调用后挂起 / 连接掉线
    （`TASK_UNKNOWN` / `EDA_NOT_CONNECTED`）记 FAIL。
-4. 把需要编辑的系统器件 `copy_entry` 到个人库（**浏览器版**返回 `UNSUPPORTED_IN_BROWSER`——
-   `lib_*.copy` 会阻塞渲染器并拖断扩展连接，属运行时限制，记 SKIP；4.x 浏览器版改用 `create_symbol` /
-   `create_footprint` / `create_device` 自建，3.x 浏览器版 `create_*` 只能建空骨架且 `get_source` / `update_source` 不可用，只能直接放置系统器件或到桌面客户端复制）；对副本 `modify_entry` 改描述（描述用顶层 `description`；其余属性键见工具 schema，工具会逐项回读，未落库报 `MODIFY_FAILED`）、`update_source` 回写相同内容
+4. 把需要编辑的系统器件 `copy_entry` 到个人库（4.1.128 浏览器版同样可用；3.x 浏览器版 `create_*` 只能建空骨架且 `get_source` / `update_source` 不可用，几何到桌面客户端做）；对副本 `modify_entry` 改描述（描述用顶层 `description`；其余属性键见工具 schema，工具会逐项回读，未落库报 `MODIFY_FAILED`）、`update_source` 回写相同内容
    （工具**无论接口返回什么都回读比对**：内容未变化返回 `ok` + `updated:false` + `unchanged:true` + warning，属正常，不要重试；
    改了内容但回读仍是旧值必须返回 `UPDATE_FAILED`，返回 `ok` 即记 FAIL）。
    3.x 浏览器版 `get_source` 报 `SOURCE_READ_FAILED`、`update_source` 直接报 `UNSUPPORTED_IN_BROWSER`（r13 实测 `updateDocumentSource` 对非法源码也返回 true 且无法回读校验），均为预期的平台限制（SKIP）；出现挂起 / 掉线记 FAIL。
@@ -168,7 +166,7 @@ Run API Gateway 是嘉立创EDA专业版（EasyEDA Pro）的扩展 + 本机桥�
    `create_*` 偶发抛空错误（库编辑器忙 / 重名）时工具报 `CREATE_FAILED` 并带名称与库 uuid；先 search 确认没建成
    再换名重试，不要连续盲目重试；
    有 3D 模型时 `bind_model3d`。最后 `render_entry` 出图确认外观（`kind` 可用 `footprint` / `symbol` / `device`；
-   浏览器版渲染 `symbol` 会掉线，工具返回 `UNSUPPORTED_IN_BROWSER`——按通过记录，改用 `footprint` 或放置后截图）。
+   4.1.128 浏览器版 symbol / footprint 渲染均可用，返回 base64 / blobs）。
 6. 用 `eda_api` 查所用库接口签名（`className` / `className+methodName` 各一次），确认参数与本文一致。
 
 **验收**：至少 5 个可用器件（含封装），并给出选型表（位号、型号、库、uuid、封装）；个人库里能看到
@@ -322,8 +320,8 @@ take_screenshot_3d / render_page / zoom_to_all / zoom_to_region / zoom_to_select
 1. 依次导出 BOM、Gerber、坐标文件、STEP、PDF、网表到输出目录，**逐个确认文件存在且大小 >0**。
    BOM / 坐标的 `format` 只能是 `csv`（默认）或 `xlsx`，网表类型（`JLCEDA` 等）只属于 `export_netlist`；
    给 `export_bom` 传 `format:"JLCEDA"` 应返回 `INVALID_PARAM`（浏览器版非法 fileType 会拖断连接，属预期拦截）。
-   浏览器版 `export_pdf` 预期返回 `EXPORT_PDF_UNSUPPORTED_BROWSER`（PDF 接口会阻塞并导致扩展掉线），
-   记录为已知限制，改用 `eda_view take_screenshot` 2D 出图（3.x 浏览器版 `render_page` 同样不可用；4.x 浏览器版可用 `render_page`）；桌面版再验证 PDF。
+   浏览器版 `export_pdf` 预期正常返回 PDF（4.1.128 浏览器版实测可用；按 base64 / blobs 返回，确认文件大小 >0），
+   不再返回 `EXPORT_PDF_UNSUPPORTED_BROWSER`。
    `export_netlist` 的类型走 `format`（如 `Protel2`），它是 `getNetlistFile` 的第二个参数——文件名与类型分开传。
    浏览器版返回的文件名可能没有扩展名（r13 实测：`export_step` 为 `3D_File`、`export_pick_place` 为 `Pick_Place`），
    工具会附 warning 提示按 `.step` / `.csv` 后缀保存，属预期。
