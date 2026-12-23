@@ -1,3 +1,15 @@
+# 2.0.4 - 2026.12.23
+
+## 中文
+
+1. 合并 PR #11：stdio MCP 转发（`--mcp-stdio`）在桥接服务重启后自动恢复——转发遇到连接被拒（ECONNREFUSED）时重新发现或拉起后台服务并重试一次；收到 `EDA_NOT_CONNECTED` 时轮询 `/v1/status` 最多 8 秒待 EDA 上线后重试一次
+2. 审查收窄：EDA_NOT_CONNECTED 等待重试只针对 `tools/call`（initialize 的 instructions 文本同样含该字样，避免客户端在 EDA 未连接时每次启动多等 8 秒）；网络错误重试仅限 ECONNREFUSED，ECONNRESET 等中途断开不重试以免写任务双重执行；等待失败后 30 秒内跳过等待，EDA 离线期间不再每个调用阻塞 8 秒
+
+## English
+
+1. Merged PR #11: the stdio MCP relay (`--mcp-stdio`) recovers automatically after the bridge service restarts — on connection refused (ECONNREFUSED) it re-discovers or restarts the background service and retries once; on `EDA_NOT_CONNECTED` it polls `/v1/status` for up to 8 seconds until the EDA extension is online, then retries once.
+2. Review tightening: the EDA_NOT_CONNECTED wait/retry now applies only to `tools/call` (the initialize instructions text contains the same phrase, which would stall every client start by 8 seconds while EDA is disconnected); the network-error retry is limited to ECONNREFUSED — mid-connection failures such as ECONNRESET are not retried to avoid double-executing a write task; after a failed wait, subsequent calls skip the wait for 30 seconds instead of blocking 8 seconds each.
+
 # 2.0.3 - 2026.12.23
 
 ## 中文

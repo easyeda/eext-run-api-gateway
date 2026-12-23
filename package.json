@@ -1,7 +1,7 @@
 {
 	"name": "run-api-gateway",
 	"type": "module",
-	"version": "2.0.3",
+	"version": "2.0.4",
 	"description": "Run API Gateway：把嘉立创EDA专业版通过 MCP 桥接给本机 AI Agent",
 	"author": "EasyEDA",
 	"license": "Apache-2.0",
