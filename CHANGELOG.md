@@ -1,3 +1,13 @@
+# 2.0.3 - 2026.12.23
+
+## 中文
+
+1. Agent 自动转述配对码：私有部署 / 公网自定义域名等非自动配对来源连接时，`/v1/health`（本机请求）与 `bridge.mjs status` 返回 `pairingCode`，Agent 在对话里把配对码转述给用户输入，解决用户不知道该输入什么配对码的问题（配对码 10 分钟轮换）
+
+## English
+
+1. Agent relays the pairing code: when connecting from non-auto-pair origins (private deployments / public custom domains), `/v1/health` (loopback requests) and `bridge.mjs status` return `pairingCode`; the agent relays it to the user in its reply, fixing the case where the user did not know which pairing code to enter (the code rotates every 10 minutes).
+
 # 2.0.2 - 2026.12.22
 
 ## 中文
