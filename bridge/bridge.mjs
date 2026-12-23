@@ -2079,17 +2079,67 @@ async function runStdio() {
 			process.exit(0);
 		}
 	});
-	let base = process.env.EASYEDA_GATEWAY_URL;
-	if (!base) {
+	const fixedUrl = process.env.EASYEDA_GATEWAY_URL || '';
+	let base = fixedUrl;
+	const token = process.env.EASYEDA_GATEWAY_TOKEN || agentToken;
+	let client = safeClientName(process.env.EASYEDA_GATEWAY_CLIENT || 'stdio');
+	async function ensureBase() {
+		if (fixedUrl) {
+			return fixedUrl;
+		}
 		const endpoint = await ensureService();
 		if (!endpoint) {
+			throw new Error('local service is not reachable');
+		}
+		base = `http://127.0.0.1:${endpoint.port}`;
+		return base;
+	}
+	async function waitForEdaOnline(ms = 8000) {
+		const deadline = Date.now() + ms;
+		while (Date.now() < deadline) {
+			try {
+				const res = await fetch(`${base}/v1/status`, {
+					headers: { Authorization: `Bearer ${token}` },
+					signal: AbortSignal.timeout(1200),
+				});
+				if (res.ok) {
+					const body = await res.json();
+					if (body?.data?.consumer?.online) {
+						return true;
+					}
+				}
+			}
+			catch { /* service or EDA still coming up */ }
+			await sleep(250);
+		}
+		return false;
+	}
+	async function postMcp(line) {
+		const send = () => fetch(`${base}/mcp`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}`, 'X-Bridge-Client': client },
+			body: line,
+		});
+		try {
+			return await send();
+		}
+		catch (firstError) {
+			if (fixedUrl) {
+				throw firstError;
+			}
+			await ensureBase();
+			return await send();
+		}
+	}
+	if (!fixedUrl) {
+		try {
+			await ensureBase();
+		}
+		catch {
 			console.error('[easyeda-gateway] local service is not reachable; run start-gateway.bat once.');
 			process.exit(1);
 		}
-		base = `http://127.0.0.1:${endpoint.port}`;
 	}
-	const token = process.env.EASYEDA_GATEWAY_TOKEN || agentToken;
-	let client = safeClientName(process.env.EASYEDA_GATEWAY_CLIENT || 'stdio');
 	const rl = readline.createInterface({ input: process.stdin });
 	for await (const line of rl) {
 		if (!line.trim()) {
@@ -2111,19 +2161,22 @@ async function runStdio() {
 				}
 			}
 		}
+		const id = Array.isArray(message) ? null : message.id;
 		try {
-			const res = await fetch(`${base}/mcp`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}`, 'X-Bridge-Client': client },
-				body: line,
-			});
+			let res = await postMcp(line);
+			let text = await res.text();
+			if (!fixedUrl && id !== null && id !== undefined && text.includes('EDA_NOT_CONNECTED')) {
+				if (await waitForEdaOnline(8000)) {
+					res = await postMcp(line);
+					text = await res.text();
+				}
+			}
 			if (res.status === 202) {
 				continue;
 			}
-			process.stdout.write(`${await res.text()}\n`);
+			process.stdout.write(`${text}\n`);
 		}
 		catch (error) {
-			const id = Array.isArray(message) ? null : message.id;
 			if (id !== null && id !== undefined) {
 				process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: `bridge unreachable: ${error.message}` } })}\n`);
 			}
