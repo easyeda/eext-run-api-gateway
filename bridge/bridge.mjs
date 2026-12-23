@@ -2094,6 +2094,7 @@ async function runStdio() {
 		base = `http://127.0.0.1:${endpoint.port}`;
 		return base;
 	}
+	let edaWaitFailedAt = 0;
 	async function waitForEdaOnline(ms = 8000) {
 		const deadline = Date.now() + ms;
 		while (Date.now() < deadline) {
@@ -2105,6 +2106,7 @@ async function runStdio() {
 				if (res.ok) {
 					const body = await res.json();
 					if (body?.data?.consumer?.online) {
+						edaWaitFailedAt = 0;
 						return true;
 					}
 				}
@@ -2112,6 +2114,7 @@ async function runStdio() {
 			catch { /* service or EDA still coming up */ }
 			await sleep(250);
 		}
+		edaWaitFailedAt = Date.now();
 		return false;
 	}
 	async function postMcp(line) {
@@ -2125,6 +2128,12 @@ async function runStdio() {
 		}
 		catch (firstError) {
 			if (fixedUrl) {
+				throw firstError;
+			}
+			// 只有「连接被拒」（服务不在，请求未送达）才安全重试；连接中途断开（ECONNRESET 等）
+			// 意味着请求可能已被旧服务受理并执行，重试会造成同一写任务双重执行
+			const causeCode = String(firstError?.cause?.code || '');
+			if (causeCode !== 'ECONNREFUSED') {
 				throw firstError;
 			}
 			await ensureBase();
@@ -2162,11 +2171,15 @@ async function runStdio() {
 			}
 		}
 		const id = Array.isArray(message) ? null : message.id;
+		const method = Array.isArray(message) ? '' : String(message.method || '');
 		try {
 			let res = await postMcp(line);
 			let text = await res.text();
-			if (!fixedUrl && id !== null && id !== undefined && text.includes('EDA_NOT_CONNECTED')) {
-				if (await waitForEdaOnline(8000)) {
+			// 只对 tools/call 做该检查：initialize 的 instructions 文本同样含有 EDA_NOT_CONNECTED 字样，
+			// 全文匹配会让 MCP 客户端在 EDA 未连接时每次启动都白等 8 秒
+			if (!fixedUrl && method === 'tools/call' && id !== null && id !== undefined && text.includes('EDA_NOT_CONNECTED')) {
+				// 30 秒内已等待失败过：EDA 确实离线，直接返回错误，避免离线期间每个调用都阻塞 8 秒
+				if (Date.now() - edaWaitFailedAt > 30000 && await waitForEdaOnline(8000)) {
 					res = await postMcp(line);
 					text = await res.text();
 				}
