@@ -28,7 +28,9 @@ In EDA
 ------
 1. Open Run API Gateway -> Settings (or "Open Run API Gateway...").
 2. autoPair=true is the default: local, public EDA domains and intranet origins connect automatically;
-   a private-deployment browser edition on a public custom domain needs the pairing code the first time.
+   a private-deployment / public-custom-domain browser edition needs the pairing code the first time.
+   The agent can read it with `node "<service folder>/bridge.mjs" status` (the `pairingCode` field)
+   and relay it to the user in its reply; the code rotates every 10 minutes.
 3. When disconnected, "Connect an agent" shows the self-install prompt; when connected, it shows the
    ready state with a collapsible "Show MCP config".
 

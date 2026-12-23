@@ -1282,7 +1282,20 @@ async function handleRequest(req, res) {
 			return;
 		}
 		if (pathname === '/v1/health') {
-			ok(res, { service: SERVICE, version: VERSION, protocol: PROTOCOL, uptime: Math.round(process.uptime()), port: listenPort, authRequired: true, paired: panelTokens.size > 0, autoPair: !!config.autoPair && isOriginTrusted(String(req.headers.origin || '')) });
+			// pairingCode 仅在健康检查里返回给本机回环请求：Agent 自动拉起服务后用户可能看不到服务窗口，
+			// Agent 读到码后转述给用户，在 EDA 设置里输入；公网外发请求不带此字段
+			const loopback = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(String(req.headers.host || '').toLowerCase());
+			ok(res, {
+				service: SERVICE,
+				version: VERSION,
+				protocol: PROTOCOL,
+				uptime: Math.round(process.uptime()),
+				port: listenPort,
+				authRequired: true,
+				paired: panelTokens.size > 0,
+				autoPair: !!config.autoPair && isOriginTrusted(String(req.headers.origin || '')),
+				...(loopback && !isOriginTrusted(String(req.headers.origin || '')) && !panelTokens.size ? { pairingCode: pairCode, pairingCodeExpiresInMs: Math.max(0, PAIR_ROTATE_MS - (now() - pairCodeAt)) } : {}),
+			});
 			return;
 		}
 		if (pathname === '/v1/pair') {
@@ -1955,6 +1968,12 @@ async function runCli(command) {
 			};
 			if (!out.edaConnected) {
 				out.hint = 'EDA extension is not connected: open Run API Gateway from the EDA menu and keep the panel open or minimized.';
+			}
+			// EDA 扩展还连不上、且该来源不走自动配对时，把当前配对码透出，让 Agent 转述给用户
+			const healthData = health.json?.data || {};
+			if (healthData.pairingCode) {
+				out.pairingCode = healthData.pairingCode;
+				out.pairingNote = `the EDA extension must enter this pairing code in Run API Gateway -> Settings -> Connection (valid for ${Math.round((healthData.pairingCodeExpiresInMs || 0) / 60000)} minutes, then it rotates) — relay it to the user in your reply`;
 			}
 			console.log(JSON.stringify(out, null, 2));
 			return;
