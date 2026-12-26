@@ -891,6 +891,45 @@
 		}
 	}
 
+	/**
+	 * EDA 4.1 会把 ESC 交给最上层 display: flex 的弹窗，本扩展的非模态窗口打开时（无论折叠或展开）
+	 * 画布因此收不到 ESC。改用 grid 布局让出 ESC，并关闭标题栏的「ESC 关闭窗口」。
+	 */
+	function releaseHostEscape() {
+		const root = window.frameElement?.closest('[data-render="react"][mask="false"]');
+		if (!root) {
+			return;
+		}
+		const release = () => {
+			// 隐藏状态（display: none）保持不变
+			if (getComputedStyle(root).display === 'flex') {
+				root.style.display = 'grid';
+			}
+			root.setAttribute('esc', 'false');
+		};
+		// showIFrame 会重新写回 display: flex
+		const observer = new MutationObserver(release);
+		const start = () => {
+			release();
+			observer.observe(root, { attributes: true, attributeFilter: ['style'] });
+		};
+		// 宿主的拖拽处理按 flex 查找当前窗口，仅在 mousedown 派发期间恢复
+		const onMouseDown = () => {
+			observer.disconnect();
+			if (root.style.display === 'grid') {
+				root.style.display = 'flex';
+			}
+			window.setTimeout(start, 0);
+		};
+		root.addEventListener('mousedown', onMouseDown, true);
+		// 窗口关闭后宿主会复用同一个根节点
+		window.addEventListener('pagehide', () => {
+			observer.disconnect();
+			root.removeEventListener('mousedown', onMouseDown, true);
+		}, { once: true });
+		start();
+	}
+
 	async function init() {
 		control = new C.BridgeControl(C.createIframeHost());
 		window.__bridge = control;
@@ -980,5 +1019,9 @@
 		}, 3000);
 	}
 
+	try {
+		releaseHostEscape();
+	}
+	catch { /* 跨域或非 EDA 宿主 */ }
 	void init();
 })();
