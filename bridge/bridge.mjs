@@ -41,6 +41,8 @@ const SERVICE = 'easyeda-gateway';
 const VERSION = '1.0.0';
 const PROTOCOL = 1;
 const OFFLINE_MS = 30000; // 心跳与挂起中的长轮询在 30s 内都无活动即视为离线
+const WINDOW_QUEUE_GRACE_MS = 30000; // 绑定窗口在线但既不在轮询也无在途任务时的排队宽限
+const CLIENT_PRUNE_MS = 10 * 60 * 1000; // 长期离线且无在途任务的客户端记录清理阈值
 const PAIR_ROTATE_MS = 10 * 60 * 1000;
 const PAIR_FAIL_PER_MIN = 5;
 const PAIR_FAIL_GLOBAL = 20;
@@ -125,10 +127,11 @@ function deepMerge(target, source) {
 }
 
 class HttpError extends Error {
-	constructor(status, code, message) {
+	constructor(status, code, message, extra) {
 		super(message);
 		this.status = status;
 		this.code = code;
+		this.extra = extra || null;
 	}
 }
 
@@ -520,17 +523,118 @@ function consumers() {
 	return [...clients.values()].filter(isConsumer).sort((a, b) => a.lastPoll - b.lastPoll);
 }
 
-function pickClient() {
-	return consumers()[0] || null;
+/** 当前能接任务的候选窗口：在线且在轮询任务 */
+function candidateConsumers() {
+	return consumers().filter(isOnline);
+}
+
+const tasks = new Map();
+const clientPolls = new Map(); // clientId -> { leaseId, deliver }
+const toolCallIndex = new Map(); // 幂等键 -> taskId
+
+/* ------------------------------------------------------------------ */
+/* 多窗口：窗口清单与目标解析                                            */
+/* ------------------------------------------------------------------ */
+
+/** 该 client 是否有已认领/执行中的任务（忙窗口仍可用作目标，任务允许排队等待） */
+function hasRunningTask(clientId) {
+	for (const task of tasks.values()) {
+		if (task.clientId === clientId && (task.state === 'claimed' || task.state === 'running')) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function windowSummary(client) {
+	const ctx = client.context || {};
+	const project = ctx.project || null;
+	const document = ctx.document || null;
+	const page = ctx.page || null;
+	return {
+		clientId: client.id,
+		online: isOnline(client),
+		consumer: isConsumer(client),
+		busy: hasRunningTask(client.id),
+		runtime: ctx.runtime || null,
+		edaVersion: client.eda?.version || null,
+		project: project ? { uuid: project.uuid || null, name: project.name || project.friendlyName || null } : null,
+		document: document ? { uuid: document.uuid || null, name: document.name || null, type: document.type || null } : null,
+		page: page ? { uuid: page.uuid || null, name: page.name || null } : null,
+		lastSeen: client.lastSeen || 0,
+	};
+}
+
+/** 在线或有在途任务的窗口清单（给 Agent、CLI 与设置页看） */
+function windowList() {
+	return [...clients.values()]
+		.filter(c => isOnline(c) || hasRunningTask(c.id))
+		.sort((a, b) => Number(isOnline(b)) - Number(isOnline(a)) || b.lastSeen - a.lastSeen)
+		.map(windowSummary);
+}
+
+const sameText = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+function matchWindowTarget(client, target) {
+	if (sameText(client.id, target)) {
+		return true;
+	}
+	const project = client.context?.project || {};
+	return (!!project.uuid && sameText(project.uuid, target))
+		|| (!!project.name && sameText(project.name, target))
+		|| (!!project.friendlyName && sameText(project.friendlyName, target));
+}
+
+/** 可用作派发目标的窗口：在线、在轮询，或正有在途任务（忙窗口允许排队） */
+function isAvailableClient(client) {
+	return !!client && (isOnline(client) || isConsumer(client) || hasRunningTask(client.id));
+}
+
+/**
+ * 把 window 参数解析成目标窗口：clientId > 工程 UUID > 工程名（忽略大小写）。
+ * 匹配不到 / 匹配到多个 / 已离线都抛带 windows 清单的 HttpError，由 callTool 转成结构化工具错误。
+ */
+function resolveWindowTarget(target) {
+	const value = String(target ?? '').trim();
+	if (!value) {
+		throw new HttpError(400, 'INVALID_PARAM', 'window must be a non-empty clientId, project UUID or project name');
+	}
+	const all = [...clients.values()];
+	const available = all.filter(c => isAvailableClient(c) && matchWindowTarget(c, value));
+	if (available.length === 1) {
+		return available[0];
+	}
+	if (available.length > 1) {
+		throw new HttpError(409, 'WINDOW_AMBIGUOUS', `window "${value}" matches ${available.length} connected EDA windows — pass the unique clientId from the list instead`, { windows: available.map(windowSummary) });
+	}
+	const offline = all.filter(c => !isAvailableClient(c) && matchWindowTarget(c, value));
+	if (offline.length) {
+		throw new HttpError(409, 'WINDOW_OFFLINE', `EDA window "${value}" is not connected — open Run API Gateway from that window's menu, or pass another window from the list`, { windows: offline.map(windowSummary) });
+	}
+	throw new HttpError(404, 'WINDOW_NOT_FOUND', `no connected EDA window matches "${value}" — pass a clientId or project name from the list`, { windows: windowList() });
+}
+
+/** 窗口主动断开（关闭面板）：立即标为离线，避免 20–30s 的幽灵窗口 */
+function disconnectClient(clientId) {
+	const client = clients.get(clientId);
+	if (!client) {
+		return false;
+	}
+	client.lastSeen = 0;
+	client.lastPoll = 0;
+	client.inbox = [];
+	const poll = clientPolls.get(clientId);
+	clientPolls.delete(clientId);
+	if (poll) {
+		client.pollActive = false;
+		poll.deliver([]);
+	}
+	return true;
 }
 
 /* ------------------------------------------------------------------ */
 /* 任务队列                                                             */
 /* ------------------------------------------------------------------ */
-
-const tasks = new Map();
-const clientPolls = new Map(); // clientId -> { leaseId, deliver }
-const toolCallIndex = new Map(); // 幂等键 -> taskId
 
 // 任务超时特判（§6）：eda_pcb（start_auto_route / import_changes / set_layers）与 eda_view（take_screenshot_3d）600s；
 // eda_library（向导 / 文档源码 / 渲染）与 eda_export（制造文件导出）也可能偏慢；其余默认 execMs
@@ -547,16 +651,27 @@ function publicTask(task) {
 	};
 }
 
-function enqueueTask({ name, args, title, idempotencyKey, client }) {
+function enqueueTask({ name, args, title, idempotencyKey, client, target }) {
 	if (idempotencyKey && toolCallIndex.has(idempotencyKey)) {
 		const existing = tasks.get(toolCallIndex.get(idempotencyKey));
 		if (existing) {
 			return existing;
 		}
 	}
-	const consumer = pickClient();
-	if (!consumer) {
-		throw new HttpError(503, 'EDA_NOT_CONNECTED', 'The EDA extension is not connected to the bridge: open the Run API Gateway panel from the menu and make sure it is connected');
+	let consumer = null;
+	const pinned = target !== undefined && target !== null && String(target).trim() !== '';
+	if (pinned) {
+		consumer = resolveWindowTarget(target);
+	}
+	else {
+		const candidates = candidateConsumers();
+		if (!candidates.length) {
+			throw new HttpError(503, 'EDA_NOT_CONNECTED', 'The EDA extension is not connected to the bridge: open the Run API Gateway panel from the menu and make sure it is connected');
+		}
+		if (candidates.length > 1) {
+			throw new HttpError(409, 'WINDOW_REQUIRED', `${candidates.length} EDA windows are connected — pass window: <clientId or project name> on this call (see windows)`, { windows: windowList() });
+		}
+		consumer = candidates[0];
 	}
 	const timeoutMs = Math.min(TASK_TIMEOUT_MS[name] || config.timeouts.execMs, config.timeouts.taskMaxMs);
 	const task = {
@@ -568,7 +683,10 @@ function enqueueTask({ name, args, title, idempotencyKey, client }) {
 		timeoutMs,
 		state: 'queued',
 		clientId: consumer.id,
+		target: pinned ? String(target).trim() : null,
+		pinned,
 		createdAt: now(),
+		queuedAt: now(),
 		dispatchedAt: 0,
 		claimedAt: 0,
 		expiresAt: 0,
@@ -592,7 +710,13 @@ function pump() {
 			continue;
 		}
 		let consumer = clients.get(task.clientId);
-		if (!isConsumer(consumer)) {
+		if (task.pinned) {
+			// 绑定任务只投给目标窗口，永不改投：忙窗口等它下次轮询时再投递
+			if (!isConsumer(consumer) || !isOnline(consumer)) {
+				continue;
+			}
+		}
+		else if (!isConsumer(consumer)) {
 			consumer = consumers()[0];
 			if (!consumer) {
 				continue;
@@ -631,7 +755,22 @@ function sweepTasks() {
 		const client = clients.get(task.clientId);
 		switch (task.state) {
 			case 'queued':
-				if (!consumers().length) {
+				if (task.pinned) {
+					// 目标窗口忙（有执行中的任务）：继续排队等它
+					if (hasRunningTask(task.clientId)) {
+						break;
+					}
+					if (!isOnline(client)) {
+						finishTask(task, 'error', { status: 'error', error: { code: 'WINDOW_DISCONNECTED', message: 'The target EDA window disconnected before the task ran; list the windows with eda_context and retry' } });
+					}
+					else if (!isConsumer(client) && t - task.queuedAt > WINDOW_QUEUE_GRACE_MS) {
+						finishTask(task, 'error', { status: 'error', error: { code: 'WINDOW_NOT_RESPONDING', message: 'The target EDA window is online but is not polling tasks (its runtime may be reconnecting); open the Run API Gateway panel in that window and retry' } });
+					}
+					else {
+						pump();
+					}
+				}
+				else if (!consumers().length) {
 					finishTask(task, 'error', { status: 'error', error: { code: 'EDA_NOT_CONNECTED', message: 'The EDA extension disconnected before the task ran' } });
 				}
 				else {
@@ -661,6 +800,12 @@ function sweepTasks() {
 				if (task.finishedAt && t - task.finishedAt > 10 * 60 * 1000) {
 					tasks.delete(task.id);
 				}
+		}
+	}
+	// 清理长期离线且无在途任务的窗口记录，避免历史 client 无限增长或干扰按工程名匹配
+	for (const [id, client] of clients) {
+		if (!isOnline(client) && !isConsumer(client) && !hasRunningTask(id) && t - client.lastSeen > CLIENT_PRUNE_MS) {
+			clients.delete(id);
 		}
 	}
 	for (const [key, id] of toolCallIndex) {
@@ -1062,12 +1207,24 @@ const MCP_TOOLS = [
 	},
 ];
 
+// 多窗口：所有 EDA 工具都接受可选的 window 参数（桥接在派发前取出并删除，扩展 handler 看不到它）
+const WINDOW_SCHEMA = {
+	type: 'string',
+	description: 'Target EDA window when several are connected: a clientId (from eda_context / bridge.mjs status windows), a project UUID or a project name. Omit when only one EDA window is connected; with several connected, eda_context returns the window list and every other tool requires it.',
+};
+for (const tool of MCP_TOOLS) {
+	if (EDA_TOOLS.has(tool.name) && tool.inputSchema?.properties) {
+		tool.inputSchema.properties.window = WINDOW_SCHEMA;
+	}
+}
+
 const SERVER_INSTRUCTIONS = `You are an agent operating JLCEDA Pro (EasyEDA Pro) through MCP.
 - Prefer the semantic tools: eda_project (project / pages), eda_pcb / eda_schematic (explicit-coordinate editing), eda_check (post-write verification), eda_export (file output), eda_view (take_screenshot inspection), eda_library (library search / create / binding), eda_order (ordering, URL-only by default). eda_call / eda_script are fallbacks for what the semantic tools do not cover.
 - Start every task with eda_context to read the runtime and version; use eda_project status for project / document state.
 - The semantic tools (eda_pcb / eda_schematic / eda_library …) already probe versions and degrade for v3.2 internally — use them directly; do not hand-roll low-level APIs for actions they already cover. On failure handle by error.code: DOC_NOT_ACTIVE → open the target page with eda_project open_page; UNSUPPORTED_IN_VERSION → the capability does not exist on this version; DOC_TYPE_MISMATCH → switch to the right document type first.
 - Only eda_call / eda_script require confirming the signature and enums with eda_api({ className, methodName }) first (never call unchecked; the parameter name is className, not class). Keyword search is eda_api({ query }).
 - After wiring / changing connections run eda_check({ action: "get_netlist" }); after layout / routing run eda_check({ action: "run_drc", target: "pcb" }); use eda_view take_screenshot to inspect results visually. ok:true only means the call executed, not that the result is correct.
+- Multiple EDA windows may be connected (each a client with its own project/page). eda_context returns window (the window that answered) and windows (all connected ones, with project/page). When more than one window is connected, eda_context without window returns only the windows list + hint, and every other tool fails with WINDOW_REQUIRED + windows unless you pass window: "<clientId or project name/uuid>". Pick the window whose project matches the user's request (ask the user when unsure), then pass the same window on every call of the task; never guess between windows. WINDOW_AMBIGUOUS means pass the clientId; WINDOW_OFFLINE / WINDOW_DISCONNECTED means that window's panel is closed — open Run API Gateway there or pick another window.
 - eda_context.runtime === "browser" means the browser edition: no sys_* system APIs; eda_export returns base64 there (results over 256KB go to a blobs file) — write files with your own filesystem.
 - eda_context.eda.privateEdition === true means a private deployment; it may be a dedicated client (runtime=desktop) or the browser edition — trust runtime.
 - Long actions (start_auto_route / import_changes / take_screenshot_3d) get a 600s timeout budget; on TASK_TIMEOUT read eda_task first to retrieve the late result — never retry blindly (retrying a write causes double imports / duplicate copper).
@@ -1075,6 +1232,17 @@ const SERVER_INSTRUCTIONS = `You are an agent operating JLCEDA Pro (EasyEDA Pro)
 - Ordering (eda_order) is an external action: only call it when the user explicitly asks; it returns the URL by default; open: true opens the page; the legacy fallback (confirm: true) opens the in-EDA order dialog where the user finishes the order — never claim an order was placed.
 - For manual HTTP calls to /mcp send only Bearer + a unique idempotency key, never X-Client-Id / X-Lease-Id; EDA_NOT_CONNECTED means the extension is not connected to the bridge — check the extension panel status first.
 - If the panel shows connected but you see extension-internal errors like undefined.forEach, refresh the browser page / reopen the client; restart the service only when the gateway process itself exited.`;
+
+/** 以结构化工具错误返回给 Agent 的错误码（消息里可带 windows 清单等额外字段） */
+const STRUCTURED_ERROR_CODES = new Set(['EDA_NOT_CONNECTED', 'WINDOW_REQUIRED', 'WINDOW_NOT_FOUND', 'WINDOW_AMBIGUOUS', 'WINDOW_OFFLINE', 'INVALID_PARAM']);
+
+function toolErrorMessage(error) {
+	const out = { code: error.code, message: error.message };
+	if (error.extra && typeof error.extra === 'object') {
+		Object.assign(out, error.extra);
+	}
+	return out;
+}
 
 async function callTool(name, toolArgs, ctx) {
 	// eda_api({ query }) 由桥接侧 searchDocs 直接应答（§6）：不进任务队列、零 EDA 往返
@@ -1097,20 +1265,35 @@ async function callTool(name, toolArgs, ctx) {
 			if (!EDA_TOOLS.has(name)) {
 				throw new HttpError(404, 'TOOL_NOT_FOUND', `Unknown tool: ${name}`);
 			}
+			const targetWindow = toolArgs.window === undefined || toolArgs.window === null ? '' : String(toolArgs.window).trim();
+			const args = { ...toolArgs };
+			delete args.window;
+			// 多窗口且未指定 window：eda_context 直接返回窗口清单（只读、不进队列），让 Agent 先选窗口
+			if (name === 'eda_context' && !targetWindow && candidateConsumers().length > 1) {
+				return {
+					ambiguous: true,
+					windows: windowList(),
+					hint: 'Multiple EDA windows are connected: call eda_context with window: "<clientId or project name>" to read one, and pass window on every other tool call.',
+				};
+			}
 			let task;
 			try {
 				// 没有 idempotency key 时不要复用上一次结果；否则所有手动 tools/call 会命中同一个任务
 				const key = ctx.idempotencyKey ? `${ctx.client}:${ctx.idempotencyKey}` : '';
-				task = enqueueTask({ name, args: toolArgs, title: toolArgs.intent || name, idempotencyKey: key, client: ctx.client });
+				task = enqueueTask({ name, args, title: toolArgs.intent || name, idempotencyKey: key, client: ctx.client, target: targetWindow || undefined });
 			}
 			catch (error) {
-				if (error.code === 'EDA_NOT_CONNECTED') {
-					return { isError: true, status: 'error', error: { code: error.code, message: error.message } };
+				if (STRUCTURED_ERROR_CODES.has(error.code)) {
+					return { isError: true, status: 'error', error: toolErrorMessage(error) };
 				}
 				throw error;
 			}
 			const result = await task.done;
 			if (result.status === 'ok') {
+				if (name === 'eda_context' && result.result && typeof result.result === 'object' && !Array.isArray(result.result)) {
+					const client = clients.get(task.clientId);
+					return { ...result.result, window: client ? windowSummary(client) : null, windows: windowList() };
+				}
 				return result.result;
 			}
 			return { isError: true, status: result.status, error: result.error, taskId: task.id };
@@ -1157,12 +1340,16 @@ async function handleMcp(req, res) {
 		}
 		switch (item.method) {
 			case 'initialize': {
-				const runtime = consumers()[0]?.context?.runtime;
-				const runtimeNote = runtime === 'browser'
+				const candidates = candidateConsumers();
+				const runtime = candidates[0]?.context?.runtime;
+				const runtimeNote = (runtime === 'browser'
 					? '\n- 当前连接的是在线浏览器版（runtime=browser），没有 sys_* 等桌面系统接口。'
 					: runtime === 'desktop'
 						? '\n- 当前连接的是桌面客户端（runtime=desktop）。'
-						: '';
+						: '')
+					+ (candidates.length > 1
+						? `\n- ${candidates.length} EDA windows are connected: call eda_context to list windows, then pass window (clientId or project name/uuid) on every tool call; never guess.`
+						: '');
 				return reply(item.id, { protocolVersion: item.params?.protocolVersion || '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: SERVICE, version: VERSION }, instructions: SERVER_INSTRUCTIONS + runtimeNote });
 			}
 			case 'notifications/initialized':
@@ -1236,8 +1423,9 @@ function statusPayload() {
 		protocol: PROTOCOL,
 		port: listenPort,
 		uptime: Math.round(process.uptime()),
-		consumer: consumer ? { clientId: consumer.id, online: isOnline(consumer), lastSeen: consumer.lastSeen, eda: consumer.eda, project: context?.project || null, document: context?.document || null, page: context?.page || null } : null,
+		client: consumer ? { clientId: consumer.id, online: isOnline(consumer), lastSeen: consumer.lastSeen, eda: consumer.eda, project: context?.project || null, document: context?.document || null, page: context?.page || null } : null,
 		clients: [...clients.values()].map(c => ({ clientId: c.id, online: isOnline(c), lastSeen: c.lastSeen, eda: c.eda, project: c.context?.project?.name || null, page: c.context?.page?.name || null })),
+		windows: windowList(),
 		tasks: counts,
 	};
 }
@@ -1347,7 +1535,26 @@ async function handleRequest(req, res) {
 			return;
 		}
 		if (pathname === '/v1/bridge/clients' && method === 'GET') {
-			ok(res, { clients: [...clients.values()].map(c => ({ clientId: c.id, leaseId: c.leaseId, online: isOnline(c), lastSeen: c.lastSeen, eda: c.eda, project: c.context?.project?.name || null, page: c.context?.page?.name || null })) });
+			ok(res, {
+				clients: windowList().map((w) => {
+					const c = clients.get(w.clientId);
+					return { ...w, leaseId: c?.leaseId || '', eda: c?.eda || null, projectName: w.project?.name || null, pageName: w.page?.name || null };
+				}),
+			});
+			return;
+		}
+		if (pathname === '/v1/bridge/disconnect' && method === 'POST') {
+			// 只允许断开请求头 X-Client-Id 自己，不接受按任意 clientId 踢人
+			if (!clientId) {
+				throw new HttpError(400, 'BAD_REQUEST', '缺少 X-Client-Id');
+			}
+			const body = await jsonBody(req).catch(() => ({}));
+			if (body.clientId && String(body.clientId) !== clientId) {
+				throw new HttpError(400, 'BAD_REQUEST', '只能断开自己的 clientId');
+			}
+			const disconnected = disconnectClient(clientId);
+			sweepTasks();
+			ok(res, { clientId, disconnected });
 			return;
 		}
 		if (pathname === '/v1/bridge/tasks' && method === 'GET') {
@@ -1953,21 +2160,36 @@ async function runCli(command) {
 			}
 			const data = status.json?.data || {};
 			const consumer = data.consumer || null;
+			const windows = Array.isArray(data.windows) ? data.windows : [];
+			const onlineWindows = windows.filter(w => w && w.online);
 			const out = {
 				service: data.service || SERVICE,
 				version: data.version || health.json?.data?.version || null,
 				protocol: data.protocol ?? health.json?.data?.protocol ?? null,
 				port: data.port ?? health.json?.data?.port ?? null,
 				paired: !!health.json?.data?.paired,
-				edaConnected: !!(consumer && consumer.online),
-				eda: consumer?.eda || null,
+				edaConnected: onlineWindows.length > 0 || !!(consumer && consumer.online),
+				eda: consumer?.eda || onlineWindows[0]?.edaVersion || null,
 				project: consumer?.project || null,
 				document: consumer?.document || null,
 				page: consumer?.page || null,
+				windows: windows.map(w => ({
+					clientId: w.clientId,
+					online: !!w.online,
+					busy: !!w.busy,
+					project: w.project || null,
+					document: w.document || null,
+					page: w.page || null,
+					edaVersion: w.edaVersion || null,
+					runtime: w.runtime || null,
+				})),
 				tasks: data.tasks || null,
 			};
 			if (!out.edaConnected) {
 				out.hint = 'EDA extension is not connected: open Run API Gateway from the EDA menu and keep the panel open or minimized.';
+			}
+			else if (onlineWindows.length > 1) {
+				out.hint = 'Multiple EDA windows are connected — pass --window <clientId or project name> to call (or set EASYEDA_GATEWAY_WINDOW), and pass "window" in MCP tool arguments.';
 			}
 			// EDA 扩展还连不上、且该来源不走自动配对时，把当前配对码透出，让 Agent 转述给用户
 			const healthData = health.json?.data || {};
@@ -2001,7 +2223,7 @@ async function runCli(command) {
 		if (command === 'call') {
 			const tool = args._[1];
 			if (!tool) {
-				cliError('usage: node bridge.mjs call <tool> [--args \'<json>\' | --args-file <path>]', 2);
+				cliError('usage: node bridge.mjs call <tool> [--args \'<json>\' | --args-file <path>] [--window <target>]', 2);
 			}
 			let rawArgs = '{}';
 			if (typeof args['args-file'] === 'string') {
@@ -2032,6 +2254,19 @@ async function runCli(command) {
 			}
 			if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
 				cliError('tool arguments must be a JSON object', 2);
+			}
+			if (args.window === true) {
+				cliError('--window requires a value (clientId, project UUID or project name)', 2);
+			}
+			const flagWindow = typeof args.window === 'string' ? args.window.trim() : '';
+			const existingWindow = typeof toolArgs.window === 'string' ? toolArgs.window.trim() : '';
+			const envWindow = String(process.env.EASYEDA_GATEWAY_WINDOW || '').trim();
+			const windowTarget = flagWindow || (existingWindow ? '' : envWindow);
+			if (flagWindow && existingWindow && flagWindow !== existingWindow) {
+				console.error(`[easyeda-gateway] --window "${flagWindow}" overrides arguments.window "${existingWindow}"`);
+			}
+			if (tool !== 'eda_task' && windowTarget) {
+				toolArgs.window = windowTarget;
 			}
 			const timeoutValue = Number(args.timeout);
 			const timeoutMs = Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : 620000;
@@ -2080,6 +2315,7 @@ async function runStdio() {
 		}
 	});
 	const fixedUrl = process.env.EASYEDA_GATEWAY_URL || '';
+	const envWindow = String(process.env.EASYEDA_GATEWAY_WINDOW || '').trim();
 	let base = fixedUrl;
 	const token = process.env.EASYEDA_GATEWAY_TOKEN || agentToken;
 	let client = safeClientName(process.env.EASYEDA_GATEWAY_CLIENT || 'stdio');
@@ -2172,15 +2408,25 @@ async function runStdio() {
 		}
 		const id = Array.isArray(message) ? null : message.id;
 		const method = Array.isArray(message) ? '' : String(message.method || '');
+		// 环境变量 EASYEDA_GATEWAY_WINDOW：把该客户端固定到某个窗口（仅 EDA 工具，参数里已写明 window 时不覆盖）
+		let outLine = line;
+		if (envWindow && !Array.isArray(message) && message?.method === 'tools/call') {
+			const params = message.params || {};
+			const callArgs = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : null;
+			if (params.name !== 'eda_task' && callArgs && !String(callArgs.window ?? '').trim()) {
+				message.params = { ...params, arguments: { ...callArgs, window: envWindow } };
+				outLine = JSON.stringify(message);
+			}
+		}
 		try {
-			let res = await postMcp(line);
+			let res = await postMcp(outLine);
 			let text = await res.text();
 			// 只对 tools/call 做该检查：initialize 的 instructions 文本同样含有 EDA_NOT_CONNECTED 字样，
 			// 全文匹配会让 MCP 客户端在 EDA 未连接时每次启动都白等 8 秒
 			if (!fixedUrl && method === 'tools/call' && id !== null && id !== undefined && text.includes('EDA_NOT_CONNECTED')) {
 				// 30 秒内已等待失败过：EDA 确实离线，直接返回错误，避免离线期间每个调用都阻塞 8 秒
 				if (Date.now() - edaWaitFailedAt > 30000 && await waitForEdaOnline(8000)) {
-					res = await postMcp(line);
+					res = await postMcp(outLine);
 					text = await res.text();
 				}
 			}
@@ -2278,12 +2524,13 @@ Usage:
   node bridge.mjs --mcp-stdio
   node bridge.mjs status
   node bridge.mjs tools [--json]
-  node bridge.mjs call <tool> [--args '<json>' | --args-file <path>] [--timeout <ms>] [--idempotency-key <key>]
+  node bridge.mjs call <tool> [--args '<json>' | --args-file <path>] [--window <target>] [--timeout <ms>] [--idempotency-key <key>]
 
 Options:
   --port <N>        Listen port (default: picked automatically in ${config.portRange[0]}-${config.portRange[1]})
   --host <H>        Listen address (default 127.0.0.1; a non-loopback address requires allowRemote=true in config.json)
   --no-start        CLI mode: do not start the bridge in the background when it is not running
+  --window <target> CLI call: target EDA window when several are connected — clientId, project UUID or project name
   --json            CLI tools: print the full tool schemas
   --raw             CLI call: print the raw JSON-RPC response
   --help, --version
@@ -2291,10 +2538,13 @@ Options:
 CLI mode (agents that cannot register MCP):
   node bridge.mjs call eda_context '{}'
   node bridge.mjs call eda_project --args-file tmp/args.json
+  node bridge.mjs call eda_pcb --window my-board '{"action":"get_status"}'
   The CLI talks to the same local /mcp endpoint with the agent token; no MCP config is modified.
+  Multiple EDA windows: run 'node bridge.mjs status' to list windows, then pass --window (or set
+  EASYEDA_GATEWAY_WINDOW); MCP clients pass the same value as the tool argument "window".
   Exit codes: 0 success, 1 tool error, 2 connection / argument error.
 
-Environment: EASYEDA_GATEWAY_HOME, EASYEDA_GATEWAY_PORT, EASYEDA_GATEWAY_HOST, EASYEDA_GATEWAY_DEBUG, EASYEDA_GATEWAY_TOKEN, EASYEDA_GATEWAY_URL`);
+Environment: EASYEDA_GATEWAY_HOME, EASYEDA_GATEWAY_PORT, EASYEDA_GATEWAY_HOST, EASYEDA_GATEWAY_DEBUG, EASYEDA_GATEWAY_TOKEN, EASYEDA_GATEWAY_URL, EASYEDA_GATEWAY_WINDOW`);
 }
 
 async function main() {

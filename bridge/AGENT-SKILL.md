@@ -23,6 +23,8 @@ description: >-
 用户说「打开嘉立创EDA」「连接立创EDA」「打开EasyEDA」「桥接EDA」，或要求操作 EasyEDA / 嘉立创EDA 的原理图、PCB、封装、工程时：
 
 1. 调用 `eda_context`，确认 runtime（desktop / browser）、EDA 版本和连接状态。
+   - 如果同时打开了多个 EDA 窗口且没传 `window`，`eda_context` 返回 `{ ambiguous: true, windows: [...] }`（窗口清单，不报错）；
+     先按用户要操作的工程选窗口，之后**每次调用都带 `window`**（见 1.3 多窗口）。
 2. 如果返回 `EDA_NOT_CONNECTED`（EDA 扩展未连到桥接服务）或连接失败：
    - 先确认接入方式可用（`eda_*` 已注册为 MCP 工具，或 CLI 模式可用）；
    - **先看扩展状态面板**：显示「已连接」时不要刷新页面、重启网关或让用户重连，
@@ -103,6 +105,8 @@ node "<服务目录>/bridge.mjs" call eda_project --args-file tmp/args.json
 ```
 
 - 服务未运行时，`tools` / `call` 会自动在后台拉起桥接服务（`--no-start` 可关闭自动拉起）；`status` 不会自动启动。
+- 多窗口：`status` 输出的 `windows` 列出所有已连接窗口（`clientId` / 工程 / 图页 / EDA 版本）；`call` 用
+  `--window <clientId 或工程名>` 指定窗口，也可设环境变量 `EASYEDA_GATEWAY_WINDOW`（`--window` 优先于参数 JSON 里的 `window`）。
 - 参数 JSON 较长时写入临时文件用 `--args-file`，避免 Windows / PowerShell 引号转义问题；也可用 `--args -` 从 stdin 读取。
 - 每次调用自动生成唯一 `idempotencyKey`；需要重试同一操作时用 `--idempotency-key <key>` 复用。
 - 默认等待长任务 620s，可用 `--timeout <ms>` 调整；退出码 `0` 成功、`1` 工具返回错误、`2` 连接/参数错误。
@@ -203,6 +207,27 @@ place_component、set_designator、delete_primitives、add_fill、add_pour 各�
 - [ ] 确认没有在 v3.2 上调用 Source / wait 系列
 
 没查就调用属于违规，必须先停下来查。
+
+### 1.3 多窗口（同时打开多个 EDA 窗口）
+
+每个 EDA 窗口（不同工程 / 不同图页）各自连接桥接，是一个独立窗口（`clientId`）。**只开一个窗口时无需任何额外参数**；
+同时连接多个窗口时：
+
+1. 先调 `eda_context`（不带 `window`）：多窗口时返回 `{ ambiguous: true, windows: [ { clientId, project, document, page, edaVersion, busy, ... } ], hint }`。
+   也可以 `node "<服务目录>/bridge.mjs" status` 看 `windows`。
+2. 按用户要操作的**工程名 / 图页**选窗口；用户没说清或匹配不到时**先问用户**，不要猜。
+   - 窗口参数名统一是 `window`，取值按优先级：`clientId`（最精确）> 工程 UUID > 工程名（忽略大小写）。
+   - 选定后，本次任务内**每次工具调用都带同一个 `window`**（CLI 用 `--window <target>` 或 `EASYEDA_GATEWAY_WINDOW`）。
+   - stdio 客户端可用环境变量 `EASYEDA_GATEWAY_WINDOW` 把该客户端固定到某个窗口（参数里已写 `window` 时不覆盖）。
+3. 多窗口且不带 `window` 调用其他工具时，桥接返回结构化错误，不会静默落到某个窗口：
+   - `WINDOW_REQUIRED`（带 `windows` 清单）→ 补上 `window` 重试；
+   - `WINDOW_AMBIGUOUS`（同一工程开在两个窗口 / 名称重复）→ 改用 `clientId`；
+   - `WINDOW_OFFLINE` → 该窗口的面板已关或扩展离线：让用户在对应窗口点菜单 **Run API Gateway → 开启桥接...**，或换一个窗口；
+   - `WINDOW_DISCONNECTED` → 排队等待期间目标窗口断开：重新取 `windows` 后按新窗口重试；
+   - `WINDOW_NOT_FOUND` → target 写错或窗口已重开（关闭面板重开会换 `clientId`）：重新读 `windows`。
+4. 目标窗口忙（有长任务在执行）时，指定它的任务会**排队等它完成**（不会改投别的窗口），可等结果；并行处理两个工程时可同时对不同窗口发起调用。
+5. `eda_context`（带 `window` 或单窗口）返回里额外有 `window`（实际应答的窗口）和 `windows`（当前窗口清单）；
+   `eda_api({ query })` 与 `eda_task` 由桥接本地应答，忽略 `window`。
 
 ## 2. 标准工作循环
 
@@ -398,6 +423,7 @@ Agent 自己生成的内容（报告 / CSV / 脚本）直接自己写，不走 M
   超时后任务在桥接侧仍会完成，**先 `eda_task(taskId)` 取回迟到结果**再决定下一步，
   写操作盲目重试会双重导入 / 重复铺铜
 - `UNSUPPORTED_IN_VERSION` → 该版本没有该能力，按 1.1 版本表走替代路径，不要反复重试
+- `WINDOW_REQUIRED` / `WINDOW_AMBIGUOUS` / `WINDOW_OFFLINE` / `WINDOW_DISCONNECTED` / `WINDOW_NOT_FOUND` → 多窗口指定问题，见 1.3
 
 - **长任务前**：先确认连接（`/v1/health` 或 `eda_context`）；会话中断可能导致后台进程退出
 - **私有化浏览器版**：内网 / 私有 origin 自动允许；公网自定义域名首次需输入 6 位配对码——

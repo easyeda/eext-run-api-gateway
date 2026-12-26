@@ -101,8 +101,19 @@ node "<service folder>/bridge.mjs" call eda_context '{}'
 ```
 
 - For long JSON arguments, write them to a file: `node "<service folder>/bridge.mjs" call eda_project --args-file tmp/args.json`.
+- With several EDA windows open, `status` lists all connected windows in `windows` and `call` targets one with `--window <clientId or project name>` (or the `EASYEDA_GATEWAY_WINDOW` environment variable); see "Multiple windows" below.
 - Node must be runnable on the machine; on Windows without Node, run `start-gateway.bat` once (it downloads a portable Node).
 - If the agent cannot run local commands at all, use manual HTTP calls to `/mcp` where allowed, or switch to an MCP-capable client.
+
+### Multiple windows
+
+You can open several JLCEDA Pro windows (different projects / pages) at once; open Run API Gateway from the menu in each window and they connect independently:
+
+- With a single window, nothing changes: no extra argument is needed.
+- With several windows, every MCP tool takes an optional `window` argument: a `clientId`, a project UUID or a project name (case-insensitive).
+  An `eda_context` call without `window` returns the full window list (`ambiguous: true` + `windows`), and other tools without `window` fail with `WINDOW_REQUIRED` plus the list — a call never silently lands in the wrong project.
+- If the target window is busy running a long task, new tasks queue for it and are never reassigned to another window; different windows can run tasks in parallel.
+- CLI uses `--window` (or `EASYEDA_GATEWAY_WINDOW`); the stdio relay also honors `EASYEDA_GATEWAY_WINDOW` to pin that client to a window; the settings page's Runtime info lists connected windows and marks the current one.
 
 ### Only when the agent cannot do it automatically
 
@@ -143,6 +154,7 @@ both enabled can send the agent down the wrong path. When upgrading:
 | I previously installed easyeda-api / the old extension | Remove or disable the old `easyeda-api` skill so it stops using the 49620-49629 WebSocket bridge |
 | Pairing code always wrong | A code is only needed when `autoPair: false`; it rotates every 10 minutes, use the latest one |
 | AI gets `EDA_NOT_CONNECTED` | The **EDA extension is not connected to the bridge**; the service may be stopped, the panel closed, or the connection dropped. Reopen the bridge from the menu |
+| AI gets `WINDOW_REQUIRED` / is unsure which window to use | Several EDA windows are open: have the agent pass the `window` argument (clientId or project name), or keep only the target window's panel open; see "Multiple windows" |
 | AI says an API does not exist | Have it call `eda_context` to read the version; semantic-tool failures are handled by `error.code` (`UNSUPPORTED_IN_VERSION` = not available on this version) |
 | Agent cannot connect after moving the installed service folder | Stop and restart the service, then update the `bridge.mjs` path in the agent's MCP config |
 | Does WorkBuddy stdio need the bat first? | No; `--mcp-stdio` starts the background service automatically (`autoPair: true`). HTTP still needs the service running |
@@ -238,6 +250,8 @@ The settings page generates ready-to-copy JSON.
 | `eda_check` | Verification: `get_netlist` / `run_drc` / `get_unrouted` |
 | `eda_export` | File output: `export_bom` / `export_gerber` / `export_pick_place` / `export_step` / `export_pdf` / `export_netlist` presets + `save_file` for any file-returning API |
 | `eda_task` | Query a task state by taskId (retrieve late results after timeouts / lost responses) |
+
+Except for `eda_task`, every tool accepts an optional `window` argument (target window when several are connected: clientId / project UUID / project name).
 | `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page` (schematic render as png / svg) / `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
 | `eda_order` | Ordering: `order_pcb` / `order_smt` / `order_components` / `order_layout`; URL-only by default, never opens or submits automatically |
 

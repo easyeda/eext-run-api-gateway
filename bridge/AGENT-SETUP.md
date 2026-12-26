@@ -82,6 +82,8 @@ node "<安装目录>/bridge.mjs" call eda_project --args-file tmp/args.json
 - `tools` / `call` 在服务未运行时会自动在后台拉起桥接服务；`status` 只检查状态，不会自动启动。
 - 长 JSON 写入临时文件用 `--args-file`；也可用 `--args -` 从 stdin 读取。
 - 退出码：`0` 成功、`1` 工具返回错误、`2` 连接/参数错误；`--raw` 可查看完整 JSON-RPC 响应。
+- 多窗口：`status` 的 `windows` 列出所有已连接窗口；`call` 用 `--window <clientId 或工程名>` 指定窗口，
+  或设置环境变量 `EASYEDA_GATEWAY_WINDOW`（MCP 工具统一用参数 `window`，规则见 `AGENT-SKILL.md` 1.3）。
 
 ## MCP 配置示例
 

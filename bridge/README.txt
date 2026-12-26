@@ -45,8 +45,20 @@ CLI（客户端不支持 MCP 或 IT 禁止 Agent 安装/注册 MCP 时用；不�
   node "<服务目录>/bridge.mjs" tools
   node "<服务目录>/bridge.mjs" call eda_context '{}'
   node "<服务目录>/bridge.mjs" call eda_project --args-file args.json
+  node "<服务目录>/bridge.mjs" call eda_project --window 我的工程 '{"action":"get_status"}'
   - tools / call 在服务未运行时会自动在后台拉起服务（--no-start 可关闭）；
   - 退出码：0 成功、1 工具错误、2 连接/参数错误。
+
+多窗口
+------
+同时打开多个 EDA 窗口时可以分别操作不同窗口的工程：
+- 每个窗口各连一个（各自有 clientId）；status 的 windows 列出全部已连接窗口（工程 / 图页 / EDA 版本 / 是否忙碌）；
+- MCP 工具统一用可选参数 window 指定窗口：clientId、工程 UUID 或工程名（忽略大小写）；
+- 只开一个窗口时不用传 window，行为与以前一致；开多个窗口又不指定时：
+  eda_context 返回窗口清单（ambiguous: true），其他工具返回 WINDOW_REQUIRED 并附清单，不会静默落到某个工程；
+- 指定的窗口正忙时任务排队等它完成，不会改投别的窗口；
+- CLI 用 --window <target>，或设置环境变量 EASYEDA_GATEWAY_WINDOW；
+- stdio 转发也支持 EASYEDA_GATEWAY_WINDOW，把该客户端固定到某个窗口（参数里已写 window 时不覆盖）。
 
 HTTP：
   URL:    http://127.0.0.1:<端口>/mcp
@@ -82,6 +94,7 @@ easyeda-api 后续更新会移除旧版 Run API Gateway 的说明和脚本，并
 --port <端口>    指定监听端口（默认在 49800–49809 里自动选）
 --host <地址>    指定监听地址（默认 127.0.0.1；非本机地址需要 config.json 里 allowRemote=true）
 --no-start       CLI 模式：服务未运行时不要自动在后台拉起
+--window <目标>  CLI call：多窗口时指定目标窗口（clientId、工程 UUID 或工程名）
 
 文件
 ----

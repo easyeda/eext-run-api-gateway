@@ -141,8 +141,8 @@
 		const isClient = !!(eda.isClient ?? control?.host?.eda?.sys_Environment?.isClient?.());
 		return [
 			t('infoService', control?.client.base || t('statusDisconnected')),
-			t('infoProject', consumer?.project?.name || context?.project?.name || '—'),
-			t('infoPage', consumer?.page?.name || context?.page?.name || '—'),
+			t('infoProject', context?.project?.name || consumer?.project?.name || '—'),
+			t('infoPage', context?.page?.name || consumer?.page?.name || '—'),
 			t('infoEda', eda.version || control?.host?.eda?.sys_Environment?.getEditorCurrentVersion?.() || '—', isClient ? t('infoClient') : t('infoBrowser')),
 			t('infoSystem', isClient ? t('infoAvailable') : t('infoUnavailable')),
 		].join('\n');
@@ -576,14 +576,35 @@
 		</section>`;
 	}
 
+	function windowsHtml() {
+		const windows = (S.status?.windows || []).filter(w => w && (w.online || w.busy));
+		if (!windows.length) {
+			return '';
+		}
+		const localUuid = control.context?.project?.uuid || '';
+		const rows = windows.map((w) => {
+			const isLocal = !!localUuid && !!w.project?.uuid && w.project.uuid === localUuid;
+			const projectName = w.project?.name || '—';
+			const title = [projectName, w.page?.name || '', isLocal ? `【${t('runWindowCurrent')}】` : ''].filter(Boolean).join(' · ');
+			const meta = [w.clientId, w.edaVersion ? `EDA ${w.edaVersion}` : '', w.busy ? t('runWindowBusy') : ''].filter(Boolean).join(' · ');
+			return `<div class="check ${w.online ? 'ok' : 'bad'}"><span>${ic(w.online ? 'check' : 'x')}</span><div><b>${esc(title)}</b><small>${esc(meta)}</small></div></div>`;
+		}).join('');
+		const hint = windows.length > 1 ? `<div class="note info" style="margin-top:8px">${ic('info')}<div>${esc(t('runWindowsHint'))}</div></div>` : '';
+		return `<div class="card">
+				<div class="card-title">${ic('layers')}${t('runWindows')}<span class="spacer"></span><span class="pill">${windows.length}</span></div>
+				<div class="check-list">${rows}</div>
+				${hint}
+			</div>`;
+	}
+
 	function infoHtml() {
 		const status = S.status;
 		const consumer = status?.consumer;
 		const context = control.context;
-		const eda = consumer?.eda || context?.eda || {};
+		const eda = context?.eda || consumer?.eda || {};
 		const isClient = !!(eda.isClient ?? control.host.eda.sys_Environment?.isClient?.());
-		const project = consumer?.project?.name || context?.project?.name || '—';
-		const page = consumer?.page?.name || context?.page?.name || '—';
+		const project = context?.project?.name || consumer?.project?.name || '—';
+		const page = context?.page?.name || consumer?.page?.name || '—';
 		const version = eda.version || control.host.eda.sys_Environment?.getEditorCurrentVersion?.() || '—';
 		return `<section class="sec">
 			<div class="card">
@@ -597,6 +618,7 @@
 					<dt>${t('runSystem')}</dt><dd>${esc(isClient ? t('infoAvailable') : t('infoUnavailable'))}</dd>
 				</div>
 			</div>
+			${windowsHtml()}
 			<div class="btn-row"><button class="btn" data-act="refresh-status">${ic('refresh')}${t('refreshStatus')}</button></div>
 		</section>`;
 	}
@@ -852,7 +874,10 @@
 	/* ------------------------------ 启动 ------------------------------ */
 
 	function mainSignature() {
-		return [control.state, control.stateDetail, control.client.base, S.status?.consumer?.project?.name, S.status?.consumer?.page?.name].join('|');
+		const windows = (S.status?.windows || []).filter(w => w && w.online).map(w => `${w.clientId}:${w.project?.name || ''}:${w.page?.name || ''}`).join(',');
+		const project = control.context?.project?.name || S.status?.consumer?.project?.name || '';
+		const page = control.context?.page?.name || S.status?.consumer?.page?.name || '';
+		return [control.state, control.stateDetail, control.client.base, project, page, windows].join('|');
 	}
 
 	async function detectLanguage() {

@@ -381,5 +381,13 @@ export class BridgeRuntime {
 		this.connected = false;
 		this.epoch++;
 		this.stopHeartbeat();
+		// 通知桥接本窗口已断开（关闭状态面板 / 销毁运行时），避免 20–30s 的幽灵窗口；失败也不影响关闭
+		if (this.client.base && this.client.token) {
+			void this.client.request('/v1/bridge/disconnect', {
+				method: 'POST',
+				body: { clientId: this.client.clientId },
+				timeout: 1500,
+			}).catch(() => {});
+		}
 	}
 }

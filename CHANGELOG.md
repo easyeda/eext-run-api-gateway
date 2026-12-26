@@ -1,3 +1,23 @@
+# 2.1.0 - 2026.12.26
+
+## 中文
+
+1. 新增多窗口指定操作：同时打开多个 EDA 窗口时，所有 MCP 工具统一支持可选参数 `window`（`clientId` / 工程 UUID / 工程名，忽略大小写）把调用指定到对应窗口；只开一个窗口时行为不变，无需传参
+2. 多窗口且未指定 `window` 时不再静默落到某个窗口：`eda_context` 返回窗口清单（`ambiguous: true` + `windows`），其他工具返回 `WINDOW_REQUIRED` 并附清单；错误码 `WINDOW_REQUIRED` / `WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS` / `WINDOW_OFFLINE` / `WINDOW_DISCONNECTED` / `WINDOW_NOT_RESPONDING` 均为结构化工具错误并说明下一步
+3. 任务绑定：指定窗口的任务只投给该窗口，窗口忙时排队等它完成、不会改投其他窗口；排队期间目标窗口断开立即报 `WINDOW_DISCONNECTED`；不同窗口可并行执行
+4. 关闭状态面板时主动通知桥接（`POST /v1/bridge/disconnect`），该窗口立即从 `windows` 消失，避免 20–30 秒的幽灵窗口
+5. `status` / `/v1/status` / `/v1/bridge/clients` 新增窗口清单 `windows`（工程 / 图页 / EDA 版本 / 是否忙碌）；CLI `call` 支持 `--window <target>` 与环境变量 `EASYEDA_GATEWAY_WINDOW`，stdio 转发按 `EASYEDA_GATEWAY_WINDOW` 注入 `window`
+6. 设置页「运行信息」优先显示本窗口工程 / 图页，并列出已连接窗口、标出「本窗口」；`AGENT-SKILL.md`、`AGENT-SETUP.md`、README 补充多窗口说明
+
+## English
+
+1. Added multi-window targeting: when several EDA windows are open, every MCP tool accepts an optional `window` argument (`clientId` / project UUID / project name, case-insensitive) to send the call to that window; with a single window nothing changes and no argument is needed.
+2. With several windows and no `window`, a call never silently lands in an arbitrary window: `eda_context` returns the window list (`ambiguous: true` + `windows`) and other tools return `WINDOW_REQUIRED` plus the list; `WINDOW_REQUIRED` / `WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS` / `WINDOW_OFFLINE` / `WINDOW_DISCONNECTED` / `WINDOW_NOT_RESPONDING` are structured tool errors that explain the next step.
+3. Pinned dispatch: a call with `window` is bound to that window — when it is busy the task queues until it finishes and is never reassigned to another window; if the target drops while queued the call fails with `WINDOW_DISCONNECTED`; different windows run tasks in parallel.
+4. Closing the status panel now notifies the bridge (`POST /v1/bridge/disconnect`), so the window disappears from `windows` immediately instead of lingering for 20–30 seconds.
+5. `status` / `/v1/status` / `/v1/bridge/clients` expose a `windows` list (project / page / EDA version / busy); CLI `call` supports `--window <target>` and the `EASYEDA_GATEWAY_WINDOW` env var, and the stdio relay injects `window` from `EASYEDA_GATEWAY_WINDOW`.
+6. The settings page's Runtime info prefers the local window's project / page and lists connected windows with a "This window" marker; `AGENT-SKILL.md`, `AGENT-SETUP.md`, and the READMEs document multi-window usage.
+
 # 2.0.4 - 2026.12.23
 
 ## 中文

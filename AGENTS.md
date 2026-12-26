@@ -70,7 +70,8 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 **后台运行时**：不随扩展启动自动连接。用户点菜单（`openPanel` / `openSettings`）时才调用
 `ensureRuntime()` 启动 [runtime.ts](src/core/runtime.ts)，使用 [host.ts](src/core/host.ts) 的
 `createEntryHost(eda)`（入口作用域的 `eda` + `sys_Timer`）。
-关闭状态面板后，`onWindowButton` / `onBeforeCloseCallFn` 调用 `stopRuntime()` 断开连接并提示；
+关闭状态面板后，`onWindowButton` / `onBeforeCloseCallFn` 调用 `stopRuntime()` 断开连接并提示
+（`runtime.dispose()` 会 fire-and-forget 调用 `POST /v1/bridge/disconnect`，让桥接立即标记该窗口离线，避免幽灵窗口）；
 关闭设置页不影响连接，最小化也不会断开。再次点菜单会重新创建运行时。
 面板本身不消费任务。
 
@@ -83,6 +84,19 @@ Agent 直接通过 MCP 调 `eda_*` 工具；是否允许写操作由 Agent 客�
 超 256KB 的结果写入 `blobs/` 文件，工具返回绝对路径和 preview，Agent 直接读文件。
 `sys_ClientUrl` 没有 abort，超时只丢弃迟到响应；**已认领的任务服务绝不重投**，未认领的会回队列，
 所以丢响应不丢任务。
+
+**多窗口指定操作**：每个 EDA 窗口各跑一个 `BridgeRuntime`（独立 `clientId`），桥接 `clients` Map 按 `clientId` 记录心跳上下文。
+除 `eda_task` 外所有 MCP 工具统一接受可选参数 `window`（clientId / 工程 UUID / 工程名，忽略大小写），
+`callTool` 在派发前取出并删除它（扩展 handler 看不到），作为 `target` 传给 `enqueueTask`：
+- 带 `window` → `resolveWindowTarget()` 解析并绑定 `task.clientId`（`pinned`），`pump` 永不改投其他窗口；目标忙时排队等它，
+  排队期间目标离线/断开 → `WINDOW_DISCONNECTED`；在线但不轮询超过 30s（`WINDOW_QUEUE_GRACE_MS`）→ `WINDOW_NOT_RESPONDING`；
+  解析失败返回结构化工具错误：`WINDOW_REQUIRED` / `WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS` / `WINDOW_OFFLINE`（`HttpError.extra` 带 `windows` 清单）。
+- 不带 `window` → 候选窗口（`isOnline && isConsumer`）0 个 `EDA_NOT_CONNECTED`、1 个走原逻辑、≥2 个 `WINDOW_REQUIRED`；
+  `eda_context` 例外：多窗口且无 `window` 时桥接直接返回 `{ ambiguous: true, windows, hint }`（不进队列），成功结果额外带 `window` / `windows`。
+- `statusPayload()` 新增 `windows: windowList()`（`clients` / `consumer` 旧字段形状不变）；`/v1/bridge/clients` 返回富化清单；
+  `POST /v1/bridge/disconnect`（需 Bearer，只断开请求头 `X-Client-Id` 自己）用于关闭面板时立即离线；`sweepTasks` 清理离线超过 10 分钟的 client。
+- CLI：`status` 输出 `windows` 与多窗口 `hint`；`call` 支持 `--window <target>` 与 `EASYEDA_GATEWAY_WINDOW`；stdio 转发按 `EASYEDA_GATEWAY_WINDOW` 注入 `arguments.window`（显式值不覆盖）。
+- 设置页「运行信息」优先显示本窗口 `control.context`，并列出 `status.windows` 在线窗口（按工程 uuid 标出「本窗口」）。
 
 **没有审批 / 没有权限模式**：桥接和扩展都不判断 read / write / dangerous，不弹确认框，
 不提供「只读 / 全自动」。`eda_call`、`eda_script`、`eda_export` 及全部语义工具直接执行。
@@ -108,7 +122,7 @@ action 命名统一 `动词_名词`（如 `get_snapshot` / `add_pour` / `route_t
 **Agent 接入**：桥接不启动 Agent。三种方式：
 - HTTP MCP：`http://127.0.0.1:<port>/mcp` + `Authorization: Bearer <agentToken>`；
 - stdio 转发：`node bridge.mjs --mcp-stdio`，读取 `endpoint.json` 的真实端口，把 JSON-RPC 转发给主服务；
-- CLI 模式（客户端不支持 MCP / IT 禁止 Agent 安装或注册 MCP 时）：`node bridge.mjs status` / `tools` / `call <tool> [--args '<json>' | --args-file <path>]`，内部同样调用本地 `/mcp`，不修改 MCP 配置；`tools` / `call` 通过 `ensureService()` 自动在后台拉起服务（`--no-start` 关闭），退出码 `0` 成功 / `1` 工具错误 / `2` 连接或参数错误。设置页「接入 Agent」提供 CLI 模式提示词与命令示例。
+- CLI 模式（客户端不支持 MCP / IT 禁止 Agent 安装或注册 MCP 时）：`node bridge.mjs status` / `tools` / `call <tool> [--args '<json>' | --args-file <path>] [--window <target>]`，内部同样调用本地 `/mcp`，不修改 MCP 配置；`tools` / `call` 通过 `ensureService()` 自动在后台拉起服务（`--no-start` 关闭），退出码 `0` 成功 / `1` 工具错误 / `2` 连接或参数错误。设置页「接入 Agent」提供 CLI 模式提示词与命令示例。
 客户端名称取 User-Agent 已知产品名 > MCP `initialize` 的 `clientInfo.name` > `X-Bridge-Client` 头（stdio 转发器会把 clientInfo.name 回填到该头），
 只用于日志，不参与权限判断，也不在状态面板展示；已知产品名名单在 `config.json` 的 `agentNames`（小写子串匹配，用户配置整表替换默认值）。
 `GET /v1/mcp/config` 给设置面板返回 URL / token / stdio 命令。

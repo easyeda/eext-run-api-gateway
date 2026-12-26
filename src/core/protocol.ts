@@ -137,7 +137,22 @@ export interface RuntimeStatus {
 		page: { name?: string } | null;
 	} | null;
 	clients: Array<{ clientId: string; online: boolean; lastSeen: number; eda: any; project: string | null; page: string | null }>;
+	/** 在线/有在途任务的窗口清单（多窗口指定操作时用） */
+	windows?: WindowSummary[];
 	tasks: { queued: number; dispatched: number; claimed: number; running: number; total: number };
+}
+
+export interface WindowSummary {
+	clientId: string;
+	online: boolean;
+	consumer?: boolean;
+	busy?: boolean;
+	runtime?: string | null;
+	edaVersion?: string | null;
+	project?: { uuid: string | null; name: string | null } | null;
+	document?: { uuid: string | null; name: string | null; type: string | null } | null;
+	page?: { uuid: string | null; name: string | null } | null;
+	lastSeen?: number;
 }
 
 export interface DocsInfo {

@@ -95,8 +95,21 @@ node "<服务目录>/bridge.mjs" call eda_context '{}'
 ```
 
 - 参数 JSON 较长时写入临时文件：`node "<服务目录>/bridge.mjs" call eda_project --args-file tmp/args.json`。
+- 多个 EDA 窗口同时打开时：`status` 的 `windows` 列出所有已连接窗口，`call` 加 `--window <clientId 或工程名>` 指定目标窗口（也可设环境变量 `EASYEDA_GATEWAY_WINDOW`），详见下方「多窗口」。
 - 需要本机能运行 Node；Windows 没有 Node 时先运行一次 `start-gateway.bat`（会自动下载便携版 Node）。
 - 如果 Agent 连本地命令也不能执行，只能在 Agent 客户端允许时手动 HTTP 调用 `/mcp`，或更换支持 MCP 的客户端。
+
+### 多窗口
+
+可以同时打开多个嘉立创EDA 窗口（不同工程 / 不同图页），每个窗口各点一次菜单打开 Run API Gateway 面板即各自连接：
+
+- 只开一个窗口时和以前完全一样，不需要任何额外参数。
+- 开多个窗口时，MCP 工具统一用可选参数 `window` 指定窗口：`clientId`、工程 UUID 或工程名（忽略大小写）。
+  Agent 第一次调用 `eda_context` 不带 `window` 会拿到所有窗口的清单（`ambiguous: true` + `windows`），
+  不带 `window` 调用其他工具会得到 `WINDOW_REQUIRED` 和清单，不会落到错误的工程。
+- 指定的窗口正在执行长任务时，新任务会排队等它完成，不会改投别的窗口；可同时对不同窗口发起调用。
+- CLI 用 `--window`（或环境变量 `EASYEDA_GATEWAY_WINDOW`），stdio 转发同样支持 `EASYEDA_GATEWAY_WINDOW`
+  把该客户端固定到某个窗口；设置页「运行信息」会列出已连接窗口并标出本窗口。
 
 ### 只有 Agent 无法自动完成时
 
@@ -136,6 +149,7 @@ node "<服务目录>/bridge.mjs" call eda_context '{}'
 | 之前装过 easyeda-api / 旧版扩展 | 移除或禁用旧版 `easyeda-api` 技能，避免它继续走 49620–49629 的 WebSocket 桥接 |
 | 配对码总是错 | 只有 `autoPair: false` 时才需要配对码；配对码 10 分钟换一次，用窗口里最新显示的 |
 | AI 说 `EDA_NOT_CONNECTED` | **EDA 扩展未连接桥接服务**；本地服务没运行、面板被关闭或连接断开，点菜单重新打开桥接 |
+| AI 说 `WINDOW_REQUIRED` / 不知道操作哪个窗口 | 同时开了多个 EDA 窗口：让 AI 用 `window` 参数（clientId 或工程名）指定，或先只保留目标窗口的面板再操作；见「多窗口」 |
 | AI 说接口不存在 | 先让 AI 调 `eda_context` 读版本；语义工具失败按 `error.code` 处理（`UNSUPPORTED_IN_VERSION` = 该版本没有该能力） |
 | 移动 Agent 安装服务的目录后 AI 连不上 | 停止并重新启动服务，把 Agent 的 MCP 配置里的 `bridge.mjs` 路径改成新位置 |
 | WorkBuddy 用 stdio 还要先开 bat 吗 | 不需要；`--mcp-stdio` 会自动拉起后台服务（`autoPair: true`）。HTTP 接入仍需要服务先运行 |
@@ -231,6 +245,8 @@ stdio 会先找正在运行的本地服务；找不到时自动在后台拉起�
 | `eda_task` | 按 taskId 查任务状态（超时 / 响应丢失后取回迟到结果） |
 | `eda_view` | `take_screenshot` / `take_screenshot_3d` / `render_page`（原理图渲染图 png / svg）/ `zoom_to_all` / `zoom_to_region` / `zoom_to_selected` |
 | `eda_order` | 下单：`order_pcb` / `order_smt` / `order_components` / `order_layout`；默认只回 URL，不自动打开不自动提交 |
+
+除 `eda_task` 外，所有工具都接受可选参数 `window`（多窗口时指定目标窗口：clientId / 工程 UUID / 工程名）。
 
 兜底调用（`eda_call` / `eda_script`）的类参数名为 `className`，且必须先用 `eda_api` 确认签名；
 语义工具（`eda_pcb` 等）内部已做版本探测与 v3.2 降级，直接调用，失败按 `error.code` 处理。

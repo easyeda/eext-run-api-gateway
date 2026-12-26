@@ -50,8 +50,24 @@ CLI (for agents that cannot register MCP, or when IT forbids installing MCP; no 
   node "<service folder>/bridge.mjs" tools
   node "<service folder>/bridge.mjs" call eda_context '{}'
   node "<service folder>/bridge.mjs" call eda_project --args-file args.json
+  node "<service folder>/bridge.mjs" call eda_project --window MyBoard '{"action":"get_status"}'
   - tools / call start the service in the background when it is not running (--no-start disables this);
   - exit codes: 0 success, 1 tool error, 2 connection / argument error.
+
+Multiple windows
+----------------
+When several EDA windows are open, each one can be targeted separately:
+- Every window connects on its own (own clientId); status lists all connected windows in `windows`
+  (project / page / EDA version / busy);
+- Every MCP tool accepts an optional `window` argument: a clientId, a project UUID or a project name
+  (case-insensitive);
+- With a single window, no `window` is needed and behavior is unchanged; with several windows and no
+  `window`, eda_context returns the window list (ambiguous: true) and other tools fail with
+  WINDOW_REQUIRED plus the list — a call never silently lands in the wrong project;
+- If the target window is busy, the task queues until it finishes; it is never reassigned to another window;
+- CLI: pass --window <target>, or set EASYEDA_GATEWAY_WINDOW;
+- The stdio relay also honors EASYEDA_GATEWAY_WINDOW to pin that client to a window (an explicit
+  `window` argument is not overridden).
 
 HTTP:
   URL:    http://127.0.0.1:<port>/mcp
@@ -89,6 +105,7 @@ Options
 --port <port>     listen on this port (by default a free port in 49800-49809 is picked)
 --host <addr>     listen address (default 127.0.0.1; a non-loopback address requires allowRemote=true)
 --no-start        CLI mode: do not start the bridge in the background when it is not running
+--window <target> CLI call: target EDA window when several are connected (clientId, project UUID or name)
 
 Files
 -----
