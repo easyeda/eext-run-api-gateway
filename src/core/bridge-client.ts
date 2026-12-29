@@ -29,7 +29,8 @@ export interface RequestOptions {
 	idempotencyKey?: string;
 }
 
-const PERMISSION_RE = /外部交互|权限|拒绝|禁止|不允许|未授权|无权限|permission|external interaction|not allowed|denied|forbidden|not authorized|unauthorized|eacces|not enabled/i;
+// 网络层的「拒绝连接」、HTTP 403 和配对错误不代表宿主关闭了外部交互。
+const PERMISSION_RE = /外部交互.{0,20}(?:未开启|未启用|关闭|禁止|拒绝|权限)|(?:未开启|未启用|未授权|请开启|需要开启).{0,20}外部交互|external interaction.{0,30}(?:not enabled|disabled|denied|required|permission)|(?:enable|requires?).{0,20}external interaction|\bPERMISSION_DENIED\b/i;
 
 /** 桥接服务响应（HTTP Response 与 WebSocket RPC 结果的统一视图） */
 interface BridgeResponse {
@@ -260,6 +261,7 @@ export class BridgeClient {
 
 	private async httpResponse(url: string, method: string, data?: string, headers: Record<string, string> = {}): Promise<BridgeResponse> {
 		const res = await this.raw(url, method, data, headers);
+		this.needsPermission = false;
 		return {
 			ok: !!res.ok,
 			status: Number(res.status) || 0,
@@ -358,68 +360,24 @@ export class BridgeClient {
 		return new BridgeError('NETWORK', message);
 	}
 
-	/** 探测「外部交互」权限：请求一个 EDA 自己的 HTTP 地址，只有权限错误才算未开启 */
-	async probeExternalPermission(timeout = 2500): Promise<boolean> {
-		this.needsPermission = false;
-		let request: any = null;
+	/** 仅在发现服务失败后使用 V3 的受权限保护接口读取内嵌文本，不依赖网络、SSO 或桥接进程。 */
+	async checkExternalPermission(timeout = 2500): Promise<boolean | undefined> {
 		try {
-			request = this.host.eda.sys_ClientUrl?.request;
-		}
-		catch {
-			// 宿主接口不可用
-		}
-		if (typeof request !== 'function') {
-			let desktop = false;
-			try {
-				desktop = typeof this.host.eda.sys_FileSystem?.saveFile === 'function'
-					|| typeof this.host.eda.sys_Window?.open === 'function'
-					|| (typeof this.host.eda.sys_Environment?.isClient === 'function' && this.host.eda.sys_Environment.isClient());
+			const marker = 'gateway-permission-check';
+			const response = await this.withTimeout(this.raw(`data:text/plain,${marker}`, 'GET'), timeout);
+			if (!response.ok || await this.withTimeout(response.text(), timeout) !== marker) {
+				return undefined;
 			}
-			catch {
-				// ignore
-			}
-			if (!desktop) {
-				return true;
-			}
-			this.needsPermission = true;
-			console.warn('[easyeda-gateway] sys_ClientUrl unavailable: external interaction is likely disabled');
-			return false;
-		}
-		const origin = (() => {
-			try {
-				const value = String((globalThis as any).location?.origin || '');
-				return /^https?:\/\//i.test(value) ? value.replace(/\/$/, '') : '';
-			}
-			catch {
-				return '';
-			}
-		})();
-		let url = origin ? `${origin}/` : '';
-		const sameOrigin = !!url;
-		if (!url) {
-			try {
-				url = this.host.eda.sys_Environment?.isJLCEDAProEdition?.()
-					? 'https://pro.lceda.cn/'
-					: 'https://easyeda.com/';
-			}
-			catch {
-				url = 'https://pro.lceda.cn/';
-			}
-		}
-		console.log('[easyeda-gateway] probing external interaction permission:', url);
-		try {
-			await this.withTimeout(this.raw(url, 'GET'), timeout);
-			console.log('[easyeda-gateway] external interaction permission: allowed');
+			this.needsPermission = false;
 			return true;
 		}
 		catch (error) {
-			const wrapped = this.wrap(error);
-			console.warn('[easyeda-gateway] external interaction probe failed:', wrapped.code, wrapped.message);
-			if (wrapped.code === 'PERMISSION_DENIED') {
+			const reason = String((error as any)?.message || error);
+			if (this.wrap(error).code === 'PERMISSION_DENIED' || /权限不足|没有权限|无权限|permission denied/i.test(reason)) {
+				this.needsPermission = true;
 				return false;
 			}
-			// 同源请求失败通常就是权限被拦；跨源时 CORS / 离线不误判
-			return !sameOrigin;
+			return undefined;
 		}
 	}
 
@@ -509,6 +467,9 @@ export class BridgeClient {
 		}
 		catch (error) {
 			const wrapped = this.wrap(error);
+			if (wrapped.code === 'PERMISSION_DENIED') {
+				return null;
+			}
 			console.error('[easyeda-gateway] health HTTP failed, trying WebSocket:', wrapped.code, wrapped.message);
 		}
 		return await this.tryWsHealth(url, timeout, parse);

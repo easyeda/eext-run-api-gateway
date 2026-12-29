@@ -5,6 +5,7 @@
 	"portStrict": false,
 	"allowRemote": false,
 	"autoPair": true,
+	"edaOrigin": "",
 	"agentNames": ["trae", "workbuddy", "codex", "claude", "cursor", "windsurf", "qwen", "gemini"],
 	"timeouts": { "execMs": 60000, "taskMaxMs": 600000 }
 }

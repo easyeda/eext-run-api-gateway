@@ -19,9 +19,7 @@
 		|| (location.pathname.endsWith('/settings.html') ? 'settings' : '')
 		|| 'main';
 	const isSettings = VIEW === 'settings';
-	const isPermission = VIEW === 'permission';
 	const SETTINGS_ID = 'edaAgentBridgeSettings';
-	const PERMISSION_ID = 'edaAgentBridgePermission';
 
 	// 文案统一维护在 locales/zh-Hans.json 与 locales/en.json，构建时注入 iframe。
 	const TEXT = window.__BRIDGE_LOCALES__ || { zh: {}, en: {} };
@@ -36,7 +34,9 @@
 		logs: '',
 		showToken: false,
 		pkgDir: '',
-		permissionOk: false,
+		site: '',
+		customSite: '',
+		savedSite: '',
 		copies: {},
 	};
 
@@ -201,12 +201,16 @@
 	}
 
 	function showDisconnectedHelp(reason) {
+		if (control.client.needsPermission) {
+			toast(t('ExternalInteractionEnableHint'), 'warn');
+			return;
+		}
 		const text = `${t('disconnectedHelp')}${reason ? `\n\n${reason}` : ''}`;
 		const eda = control.host.eda;
 		try {
 			eda.sys_MessageBox.showConfirmationMessage(text, t('disconnectedTitle'), t('connExport'), t('later'), (ok) => {
 				if (ok) {
-					void run(() => control.exportServicePackage(), t('zipSaved'));
+					void run(() => control.exportServicePackage(S.site), t('zipSaved'));
 				}
 			});
 			return;
@@ -320,31 +324,6 @@
 		</div>`;
 	}
 
-	/* ------------------------------ 权限提示 ------------------------------ */
-
-	function renderPermission() {
-		document.body.classList.add('settings');
-		const app = $('#app');
-		app.className = 'settings-app';
-		app.innerHTML = `<div class="settings-shell">
-			<header class="s-head"><div class="s-brand">${ic('shield')}<div><b>Run API Gateway</b><small>${t('permissionTitle')}</small></div></div></header>
-			<main class="s-body"><section class="sec"><div class="card help-card">
-				<div class="card-title">${ic('alert')}${t('permissionTitle')}</div>
-				<p class="sub">${t('permissionIntro')}</p>
-				<ol class="steps">
-					<li>${t('permissionStep1')}</li>
-					<li>${t('permissionStep2')}</li>
-					<li>${t('permissionStep3')}</li>
-				</ol>
-				<div class="note ${S.permissionOk ? 'info' : 'warn'}">${ic(S.permissionOk ? 'check' : 'alert')}<div>${S.permissionOk ? t('permissionOk') : t('permissionNotYet')}</div></div>
-				<div class="btn-row" style="margin-top:10px">
-					<button class="btn primary" data-act="check-permission">${ic('refresh')}${t('permissionRecheck')}</button>
-					<button class="btn" data-act="permission-settings">${ic('sliders')}${t('permissionOpenSettings')}</button>
-				</div>
-			</div></section></main>
-		</div>`;
-	}
-
 	/* ------------------------------ 设置窗口 ------------------------------ */
 
 	function statusPill() {
@@ -400,6 +379,17 @@
 	function connHtml() {
 		const connected = control.state === 'connected';
 		const base = control.client.base || '';
+		if (control.client.needsPermission && !connected) {
+			return `<section class="sec"><div class="card help-card">
+				<div class="card-title">${ic('shield')}${t('permissionTitle')}</div>
+				<ol class="steps">
+					<li>${t('permissionStep1')}</li>
+					<li>${t('permissionStep2')}</li>
+					<li>${t('permissionStep3')}</li>
+				</ol>
+				<button class="btn primary" data-act="connect">${ic('refresh')}${t('permissionRecheck')}</button>
+			</div></section>`;
+		}
 		const pairing = !connected && control.health?.autoPair === false;
 		const needHelp = !connected && control.state !== 'pairing' && control.state !== 'detecting';
 		const helpCard = needHelp
@@ -415,6 +405,15 @@
 			</div>`
 			: '';
 		return `<section class="sec">
+			${S.customSite
+		? `<div class="card">
+				<label class="card-title" for="edaSite">${t('customSite')}</label>
+				<div class="row site-row">
+					<input class="input" id="edaSite" value="${esc(S.site)}" />
+					<button class="btn" data-act="set-site">${t(S.savedSite ? 'editSite' : 'setSite')}</button>
+				</div>
+			</div>`
+		: ''}
 			${helpCard}
 			<div class="card">
 				<div class="card-title">${ic('link')}${t('connStatus')}</div>
@@ -678,27 +677,6 @@
 
 	async function handleAction(element) {
 		const act = element.dataset.act;
-		if (act === 'check-permission') {
-			const ok = await control.checkExternalPermission().catch(() => false);
-			S.permissionOk = ok;
-			renderPermission();
-			toast(ok ? t('permissionOk') : t('permissionNotYet'), ok ? 'success' : 'warn');
-			if (ok) {
-				// 权限已开启：打开设置，并关闭仍在显示的权限提示窗口
-				const opened = await openSettingsWindow('conn', false);
-				if (opened) {
-					try {
-						await control.host.eda.sys_IFrame?.closeIFrame?.(PERMISSION_ID);
-					}
-					catch { /* ignore */ }
-				}
-			}
-			return;
-		}
-		if (act === 'permission-settings') {
-			void openSettingsWindow('conn');
-			return;
-		}
 		if (act === 'settings') {
 			void openSettingsWindow('conn');
 			return;
@@ -785,8 +763,16 @@
 			}, t('unpaired'));
 			return;
 		}
+		if (act === 'set-site') {
+			await run(async () => {
+				S.savedSite = await control.setTrustedSite(S.customSite, S.site);
+				S.site = S.savedSite;
+				renderSettings();
+			});
+			return;
+		}
 		if (act === 'export-zip') {
-			await run(() => control.exportServicePackage(), t('zipSaved'));
+			await run(() => control.exportServicePackage(S.site), t('zipSaved'));
 			return;
 		}
 		if (act === 'go-mcp') {
@@ -847,6 +833,10 @@
 	});
 
 	document.addEventListener('input', (event) => {
+		if (event.target?.id === 'edaSite') {
+			S.site = event.target.value;
+			return;
+		}
 		if (event.target?.id !== 'pkgDir' || !control) {
 			return;
 		}
@@ -893,18 +883,16 @@
 
 	async function init() {
 		control = new C.BridgeControl(C.createIframeHost());
+		// 内嵌面板可能使用 blob URL，只取宿主站点来源。
+		S.customSite = C.customEdaOrigin(location.ancestorOrigins?.[0] || location.origin);
+		S.savedSite = control.getTrustedSite(S.customSite);
+		S.site = S.savedSite;
 		window.__bridge = control;
 		try {
 			document.documentElement.dataset.theme = await control.host.theme();
 		}
 		catch { /* ignore */ }
 		await detectLanguage();
-
-		if (isPermission) {
-			S.permissionOk = await control.checkExternalPermission().catch(() => false);
-			renderPermission();
-			return;
-		}
 
 		if (isSettings) {
 			try {
@@ -924,6 +912,7 @@
 				S.docs = await control.loadDocsInfo().catch(() => null);
 			});
 			renderSettings();
+			let lastPermission = control.client.needsPermission;
 			let lastState = control.state;
 			window.setInterval(async () => {
 				if (!control || !isSettings) {
@@ -938,7 +927,8 @@
 					}
 				}
 				catch { /* ignore */ }
-				if (control.state !== lastState) {
+				if (control.state !== lastState || lastPermission !== control.client.needsPermission) {
+					lastPermission = control.client.needsPermission;
 					lastState = control.state;
 					renderSettings();
 					return;

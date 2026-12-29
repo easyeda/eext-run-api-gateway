@@ -193,6 +193,8 @@ const DEFAULT_CONFIG = {
 
 const config = structuredClone(DEFAULT_CONFIG);
 const PKG_CONFIG_FILE = path.join(PKG_DIR, 'config.json');
+// 站点信任只来自当前服务包，避免把此包的授权复制到其他安装目录。
+const edaOrigin = readJsonFile(PKG_CONFIG_FILE, {})?.edaOrigin;
 for (const file of [PKG_CONFIG_FILE, path.join(APP_DIR, 'config.json')]) {
 	if (fs.existsSync(file)) {
 		const loaded = readJsonFile(file, null);
@@ -205,6 +207,7 @@ for (const file of [PKG_CONFIG_FILE, path.join(APP_DIR, 'config.json')]) {
 	}
 }
 // 旧版配置里的 Agent / 策略字段直接丢弃
+delete config.edaOrigin;
 delete config.agent;
 delete config.model;
 delete config.effort;
@@ -365,7 +368,7 @@ function originAllowed(origin) {
 	if (!origin || typeof origin !== 'string') {
 		return false;
 	}
-	if (config.cors.includes(origin)) {
+	if (config.cors.includes(origin) || (origin === edaOrigin && /^https?:\/\//i.test(origin))) {
 		return true;
 	}
 	let url;
@@ -2609,7 +2612,7 @@ async function main() {
 		rotatePairCode();
 		console.log(`\n[Pairing code] ${pairCode} (rotated)  -- rotates again in 10 minutes\n`);
 	}, PAIR_ROTATE_MS);
-	const copied = copyToClipboard(pairCode);
+	const copied = process.env.EASYEDA_GATEWAY_NO_CLIPBOARD !== '1' && copyToClipboard(pairCode);
 	const stdioCommand = `node "${path.join(PKG_DIR, 'bridge.mjs')}" --mcp-stdio`;
 	console.log('============================================================');
 	console.log(`  Run API Gateway v${VERSION}  started`);

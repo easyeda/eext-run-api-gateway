@@ -7,6 +7,18 @@ import type { Host } from './host';
 import type { ConnectionConfig, Health } from './protocol';
 import { i18nText } from './i18n';
 
+/** 仅在非 lceda.cn 站点显示自定义域名。 */
+export function customEdaOrigin(origin: string): string {
+	try {
+		const site = new URL(origin);
+		if (/^https?:$/.test(site.protocol) && !/(?:^|\.)lceda\.cn$/i.test(site.hostname.replace(/\.$/, ''))) {
+			return site.origin;
+		}
+	}
+	catch { /* 无有效站点时保持隐藏 */ }
+	return '';
+}
+
 export function randomId(prefix: string): string {
 	return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -43,6 +55,7 @@ export function scannedPorts(config: ConnectionConfig): string {
 
 /** 扫描本地服务：手动地址 / 记忆端口优先，其余端口并行 */
 export async function discover(client: BridgeClient, config: ConnectionConfig): Promise<{ base: string; port: number; health: Health } | null> {
+	client.needsPermission = false;
 	const candidates: string[] = [];
 	if (config.mode === 'manual') {
 		if (config.port) {
@@ -66,16 +79,15 @@ export async function discover(client: BridgeClient, config: ConnectionConfig): 
 		return health ? { base, port: health.port, health } : null;
 	};
 	const first = candidates.length ? await check(candidates[0]) : null;
-	if (first) {
+	if (first || client.needsPermission) {
 		return first;
 	}
 	const rest = await Promise.all(candidates.slice(1).map(check));
-	return rest.find(Boolean) || null;
-}
-
-/** 探测「外部交互」权限：请求一个 EDA 自己的 HTTP 地址，只有权限错误才算未开启 */
-export async function probePermission(client: BridgeClient): Promise<boolean> {
-	return await client.probeExternalPermission();
+	const found = rest.find(Boolean) || null;
+	if (!found && !client.needsPermission) {
+		await client.checkExternalPermission();
+	}
+	return found;
 }
 
 /** 是否运行在浏览器版（桌面客户端返回 false） */

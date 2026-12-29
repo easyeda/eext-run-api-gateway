@@ -1,1 +1,2 @@
 *.json linguist-language=JSON-with-Comments
+bridge/*.sh text eol=lf

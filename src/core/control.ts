@@ -6,6 +6,7 @@
 import type { DocType } from './doc-service';
 import type { Host } from './host';
 import type { ActivityEntry, ConnectionConfig, ConnectionState, ContextSnapshot, DocsInfo, Health, McpConfig, RuntimeStatus } from './protocol';
+import JSZip from 'jszip';
 import { SERVICE_ZIP } from './assets';
 import { BridgeClient, BridgeError } from './bridge-client';
 import { BUNDLED_API_INDEX } from './bundled-index';
@@ -75,6 +76,8 @@ export class BridgeControl {
 		this.stateDetail = i18nText(this.host, 'ScanningLocalService', 'Scanning for the local service…');
 		const found = await discover(this.client, this.config);
 		if (!found) {
+			this.health = null;
+			this.client.base = '';
 			const hint = await browserHint(this.client, this.host);
 			this.state = 'failed';
 			this.stateDetail = this.client.needsPermission
@@ -245,9 +248,44 @@ export class BridgeControl {
 		return checks;
 	}
 
+	private normalizeSite(site: string): string {
+		try {
+			const input = site.trim();
+			const url = new URL(input.includes('://') ? input : `https://${input}`);
+			if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash || url.hostname.includes('*')) {
+				throw new Error('invalid origin');
+			}
+			return url.origin;
+		}
+		catch {
+			throw new Error(i18nText(this.host, 'CustomSiteInvalid', 'Enter an exact EDA site such as https://eda.example.com without a path or wildcard.'));
+		}
+	}
+
+	getTrustedSite(current: string): string {
+		return current ? String(this.host.storageGet(`hub.trustedSite.${current}`) || '') : '';
+	}
+
+	async setTrustedSite(current: string, value: string): Promise<string> {
+		const site = value.trim() ? this.normalizeSite(value) : '';
+		if (!await this.host.storageSet(`hub.trustedSite.${current}`, site)) {
+			throw new Error(i18nText(this.host, 'SiteSaveFailed', 'Could not save the address. Please retry.'));
+		}
+		return site;
+	}
+
 	/** 导出完整服务包 zip（用户自选保存路径；包内含启动脚本） */
-	async exportServicePackage(): Promise<void> {
-		await this.host.saveFile(new File([SERVICE_ZIP as unknown as BlobPart], 'easyeda-gateway.zip', { type: 'application/zip' }), 'easyeda-gateway.zip');
+	async exportServicePackage(site = ''): Promise<void> {
+		let bytes = SERVICE_ZIP;
+		if (site.trim()) {
+			const origin = this.normalizeSite(site);
+			const zip = await JSZip.loadAsync(SERVICE_ZIP);
+			const config = JSON.parse(await zip.file('config.json')!.async('string'));
+			config.edaOrigin = origin;
+			zip.file('config.json', JSON.stringify(config, null, 2));
+			bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+		}
+		await this.host.saveFile(new File([bytes as unknown as BlobPart], 'easyeda-gateway.zip', { type: 'application/zip' }), 'easyeda-gateway.zip');
 	}
 
 	/* ------------------------------ 文档索引 ------------------------------ */
@@ -320,11 +358,6 @@ export class BridgeControl {
 		finally {
 			this.docsProgress = null;
 		}
-	}
-
-	/** 探测扩展是否开启了「外部交互」权限 */
-	async checkExternalPermission(): Promise<boolean> {
-		return await this.client.probeExternalPermission();
 	}
 
 	async selfTest(): Promise<Record<string, unknown>> {

@@ -152,7 +152,7 @@ both enabled can send the agent down the wrong path. When upgrading:
 |---|---|
 | Settings says "local service not found" | Service window closed; external interaction disabled; port outside 49800-49809. Embedded browsers such as JLCONE automatically try the WebSocket fallback; if it still fails, check the `[easyeda-gateway]` logs in the panel / console |
 | I previously installed easyeda-api / the old extension | Remove or disable the old `easyeda-api` skill so it stops using the 49620-49629 WebSocket bridge |
-| Pairing code always wrong | A code is only needed when `autoPair: false`; it rotates every 10 minutes, use the latest one |
+| Pairing code always wrong | Untrusted sites and services with automatic pairing off require a code. Use the latest code from the service window. It rotates every 10 minutes. |
 | AI gets `EDA_NOT_CONNECTED` | The **EDA extension is not connected to the bridge**; the service may be stopped, the panel closed, or the connection dropped. Reopen the bridge from the menu |
 | AI gets `WINDOW_REQUIRED` / is unsure which window to use | Several EDA windows are open: have the agent pass the `window` argument (clientId or project name), or keep only the target window's panel open; see "Multiple windows" |
 | AI says an API does not exist | Have it call `eda_context` to read the version; semantic-tool failures are handled by `error.code` (`UNSUPPORTED_IN_VERSION` = not available on this version) |

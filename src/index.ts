@@ -4,13 +4,11 @@
  * 任务执行在扩展入口常驻（BridgeRuntime），不依赖设置面板是否打开。
  */
 import extensionConfig from '../extension.json' with { type: 'json' };
-import { BridgeClient } from './core/bridge-client';
 import { createEntryHost } from './core/host';
 import { BridgeRuntime } from './core/runtime';
 
 const PANEL_ID = 'edaAgentBridgePanel';
 const SETTINGS_ID = 'edaAgentBridgeSettings';
-const PERMISSION_ID = 'edaAgentBridgePermission';
 const SETTINGS_TOPIC = 'easyeda-gateway.open-settings';
 const KEY_ACTION = 'hub.action.openSettings';
 const KEY_PANEL_TAB = 'hub.panel.tab';
@@ -174,50 +172,6 @@ export function activate(status?: 'onStartupFinished', _arg?: string): void {
 	}
 }
 
-async function hasExternalPermission(instance: BridgeRuntime | null): Promise<boolean> {
-	try {
-		const client = instance?.client || new BridgeClient(createEntryHost(eda), 'permission-check', 'permission-check');
-		return await client.probeExternalPermission();
-	}
-	catch {
-		return true;
-	}
-}
-
-async function openPermissionHelp(): Promise<boolean> {
-	try {
-		const opened = await eda.sys_IFrame.openIFrame('/iframe/permission.html', 440, 520, PERMISSION_ID, {
-			title: text('AgentBridgePermission'),
-			maximizeButton: false,
-			minimizeButton: true,
-		});
-		if (opened) {
-			return true;
-		}
-	}
-	catch { /* fallback below */ }
-	try {
-		eda.sys_Dialog.showInformationMessage(text('AgentBridgePermissionDetail'), text('AgentBridgePermission'));
-		return false;
-	}
-	catch { /* fallback below */ }
-	try {
-		eda.sys_MessageBox.showConfirmationMessage(
-			text('AgentBridgePermissionDetail'),
-			text('AgentBridgePermission'),
-			text('OpenSettings'),
-			text('Later'),
-			(mainButtonClicked) => {
-				if (mainButtonClicked) {
-					void openSettingsPage();
-				}
-			},
-		);
-	}
-	catch { /* ignore */ }
-	return false;
-}
-
 /**
  * 打开桥接入口：总是打开状态小窗（未连接时也保留），设置页由菜单「设置...」或面板按钮打开。
  */
@@ -227,9 +181,6 @@ export async function openPanel(intent?: string): Promise<boolean> {
 	}
 	subscribeSettings();
 	startActionWatcher();
-	if (!(await hasExternalPermission(runtime))) {
-		return openPermissionHelp();
-	}
 	// 未配对 / 未连接时也要打开状态小窗（「开启桥接」弹窗），
 	// 不要把它换成设置页：用户需要这个面板常驻查看状态、保持运行时在线；
 	// 引导页由面板里的状态按钮 / 设置按钮进入（默认停在「连接」标签）。
@@ -309,23 +260,11 @@ async function revealIframe(id: string, kind: 'panel' | 'settings'): Promise<boo
 export async function openSettings(): Promise<boolean> {
 	subscribeSettings();
 	startActionWatcher();
-	if (!(await hasExternalPermission(runtime))) {
-		return openPermissionHelp();
-	}
 	void ensureRuntime();
 	return await openSettingsPage();
 }
 
-async function closePermissionHelp(): Promise<void> {
-	try {
-		await eda.sys_IFrame.closeIFrame(PERMISSION_ID);
-	}
-	catch { /* permission window is not open or already closed */ }
-}
-
 async function openSettingsPage(): Promise<boolean> {
-	// 权限已开启后打开设置时，顺手关掉仍在显示的权限提示窗口
-	await closePermissionHelp();
 	subscribeSettings();
 	startActionWatcher();
 	const ok = await eda.sys_IFrame.openIFrame('/iframe/settings.html', 440, 640, SETTINGS_ID, {

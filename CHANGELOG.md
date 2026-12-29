@@ -1,3 +1,15 @@
+# 2.1.1 - 2026.12.29
+
+## 中文
+
+1. 连接失败后使用内嵌文本检查外部交互权限，避免请求企业首页触发单点登录。
+2. 在非 lceda.cn 站点支持设置可信 EDA 地址。导出并启动新服务包后，指定站点可自动配对。
+
+## English
+
+1. Check external interaction permission with inline data after connection failure to avoid redirecting to enterprise sign-in.
+2. Allow a trusted EDA origin outside lceda.cn to pair automatically after exporting and starting the updated service package.
+
 # 2.1.0 - 2026.12.26
 
 ## 中文

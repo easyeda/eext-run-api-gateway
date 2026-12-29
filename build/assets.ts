@@ -120,9 +120,8 @@ async function main() {
 	fs.writeFileSync(path.join(rootDir, 'iframe/index.html'), html);
 	const settingsHtml = html.replace('window.__BRIDGE_VIEW__ = "main";', 'window.__BRIDGE_VIEW__ = "settings";');
 	fs.writeFileSync(path.join(rootDir, 'iframe/settings.html'), settingsHtml);
-	const permissionHtml = html.replace('window.__BRIDGE_VIEW__ = "main";', 'window.__BRIDGE_VIEW__ = "permission";');
-	fs.writeFileSync(path.join(rootDir, 'iframe/permission.html'), permissionHtml);
-	console.log(`[assets] easyeda-gateway.zip (${zipBuffer.length} bytes, bridge sha256 ${bridgeSha.slice(0, 12)}…), iframe/index.html, iframe/settings.html, iframe/permission.html`);
+	fs.removeSync(path.join(rootDir, 'iframe/permission.html'));
+	console.log(`[assets] easyeda-gateway.zip (${zipBuffer.length} bytes, bridge sha256 ${bridgeSha.slice(0, 12)}…), iframe/index.html, iframe/settings.html`);
 }
 
 main().catch((err) => {

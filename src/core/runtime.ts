@@ -112,7 +112,9 @@ export class BridgeRuntime {
 		this.config = { ...DEFAULT_CONNECTION, ...sanitizeConnection(this.host.storageGet(KEY.connection)) };
 		const found = await discover(this.client, this.config);
 		if (!found) {
-			this.setState('disconnected', i18nText(this.host, 'NoLocalService', 'Local service not found'));
+			this.setState('disconnected', this.client.needsPermission
+				? i18nText(this.host, 'ExternalInteractionEnableHint', 'Enable External Interaction in Extension Manager and retry.')
+				: i18nText(this.host, 'NoLocalService', 'Local service not found'));
 			return false;
 		}
 		this.client.base = found.base;
