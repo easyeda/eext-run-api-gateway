@@ -24,6 +24,7 @@
 	"statusUnpaired": "Not paired · Click to pair",
 	"statusReconnecting": "Reconnecting",
 	"statusDisconnected": "Disconnected",
+	"statusNoPermission": "External Interaction off",
 	"infoService": "Service: ${1}",
 	"infoProject": "Project: ${1}",
 	"infoPage": "Page: ${1}",

@@ -124,6 +124,10 @@
 		if (state === 'detecting') {
 			return { text: t('statusDetecting'), cls: 'warn' };
 		}
+		// 未开启「外部交互」权限时，扫描本地服务必然失败；直接说明原因，不再显示笼统的「未连接」
+		if (control?.client?.needsPermission) {
+			return { text: t('statusNoPermission'), cls: 'danger' };
+		}
 		if (state === 'pairing' || state === 'unconfigured') {
 			return { text: t('statusUnpaired'), cls: 'warn' };
 		}
@@ -867,7 +871,7 @@
 		const windows = (S.status?.windows || []).filter(w => w && w.online).map(w => `${w.clientId}:${w.project?.name || ''}:${w.page?.name || ''}`).join(',');
 		const project = control.context?.project?.name || S.status?.consumer?.project?.name || '';
 		const page = control.context?.page?.name || S.status?.consumer?.page?.name || '';
-		return [control.state, control.stateDetail, control.client.base, project, page, windows].join('|');
+		return [control.state, control.stateDetail, control.client.base, control.client.needsPermission, project, page, windows].join('|');
 	}
 
 	async function detectLanguage() {

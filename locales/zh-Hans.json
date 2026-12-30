@@ -24,6 +24,7 @@
 	"statusUnpaired": "未配对 · 点此配对",
 	"statusReconnecting": "重连中",
 	"statusDisconnected": "未连接",
+	"statusNoPermission": "未允许外部交互",
 	"infoService": "服务地址：${1}",
 	"infoProject": "工程：${1}",
 	"infoPage": "图页：${1}",

@@ -4,11 +4,15 @@
 
 1. 连接失败后使用内嵌文本检查外部交互权限，避免请求企业首页触发单点登录。
 2. 在非 lceda.cn 站点支持设置可信 EDA 地址。导出并启动新服务包后，指定站点可自动配对。
+3. 合并 PR #12：状态小窗与设置页不再拦截画布 ESC（`Alt + N` 测量 / 布线可按 ESC 退出，标题栏按 ESC 不再误关小窗）。
+4. 未开启「外部交互」权限时，桥接小弹窗状态显示「未允许外部交互」而非「未连接」。
 
 ## English
 
 1. Check external interaction permission with inline data after connection failure to avoid redirecting to enterprise sign-in.
 2. Allow a trusted EDA origin outside lceda.cn to pair automatically after exporting and starting the updated service package.
+3. Merged PR #12: the status panel and settings page no longer intercept the canvas ESC key (`Alt + N` measure / routing can exit with ESC; ESC on the title bar no longer closes the panel by mistake).
+4. When External Interaction is not enabled, the bridge status panel shows "External Interaction off" instead of "Disconnected".
 
 # 2.1.0 - 2026.12.26
 
